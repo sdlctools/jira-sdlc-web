@@ -17,7 +17,7 @@ It watches from the collection of the tests to the end of the last one: what pyt
 
 - **a program a test starts** (git, node, ``./stack``, another Python): it only gets the scratch folder through its
   environment, and only when the test passes that on;
-- **files that C code opens by itself**: SQLite's (a database, its ``-wal`` and ``-shm``), Postgres's client;
+- **files that C code opens by itself**: SQLite's (a database, its ``-wal`` and ``-shm``);
 - a named pipe, a device file or a Unix socket (``os.mkfifo``, ``os.mknod``, ``socket.bind``), and a relative path given
   to ``os.open`` with ``dir_fd``, which is judged from the working folder: Python doesn't announce these, or not whole;
 - a file opened to write before the tests began, and a forked child's refusal: it is refused there, but only told to the

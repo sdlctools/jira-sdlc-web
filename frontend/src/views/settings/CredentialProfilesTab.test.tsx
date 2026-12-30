@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { expectNoAxeViolations } from "../../test/axe";
+import { pasteInto } from "../../test/pasteInto";
 import { renderApp } from "../../test/renderApp";
 import { CREDENTIAL_KEYS, type CredentialProfile } from "../../api/credentialProfiles";
 
@@ -58,10 +59,10 @@ describe("Settings → Credential profiles", () => {
     vi.mocked(api.createCredentialProfile).mockResolvedValue({ ...profile({ name: "globex" }), checks_queued: [] });
     renderApp("/settings/credentials");
     await userEvent.click(await screen.findByTestId("credential-profiles-new"));
-    await userEvent.type(screen.getByTestId("credential-profile-form-name"), "globex");
+    await pasteInto(screen.getByTestId("credential-profile-form-name"), "globex");
     const submit = screen.getByRole("button", { name: "Write it" });
     expect(submit).toBeDisabled();
-    for (const key of ["PROFILE_GITHUB_OWNERS", ...CREDENTIAL_KEYS]) await userEvent.type(screen.getByTestId(`credential-profile-form-${key}`), `v-${key}`);
+    for (const key of ["PROFILE_GITHUB_OWNERS", ...CREDENTIAL_KEYS]) await pasteInto(screen.getByTestId(`credential-profile-form-${key}`), `v-${key}`);
     expect(screen.getByTestId("credential-profile-form-GITHUB_PAT_TOKEN")).toHaveAttribute("type", "password");
     await userEvent.click(submit);
     expect(api.createCredentialProfile).toHaveBeenCalledWith("globex", expect.objectContaining({ PROFILE_GITHUB_OWNERS: "v-PROFILE_GITHUB_OWNERS", GITHUB_PAT_TOKEN: "v-GITHUB_PAT_TOKEN" }));
