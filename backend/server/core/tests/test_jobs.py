@@ -467,6 +467,27 @@ def test_only_a_later_run_that_made_a_request_proves_the_window_reopened(project
     assert usage_limit.release_window_waits(project) == [waiting.pk]
 
 
+@pytest.mark.django_db
+def test_a_wait_for_a_later_reset_moves_up_to_the_one_that_holds(project):  # noqa: F811
+    """Backlog 113 (JSW-177): an older stop's reset, or the week's, is later than the limit that holds now."""
+    minute, now = timedelta(minutes=1), timezone.now()
+    late, soon = now + timedelta(hours=5), now + timedelta(hours=1)
+    waits = [Run.objects.create(project=project, kind="executor", issue_key=f"APP-{n}", status="queued", not_before=at)
+             for n, at in enumerate((late, soon, now + timedelta(minutes=30), None))]
+    ran(project, timedelta(hours=6), minute, resets=late)
+    ran(project, timedelta(hours=5), minute)  # it opened after that one …
+    ran(project, timedelta(hours=1), minute, resets=soon)  # … and closed again, until sooner
+    assert usage_limit.limit_hold() == (soon, "five_hour")
+    assert usage_limit.release_window_waits(project) == [waits[0].pk]
+    assert [Run.objects.get(pk=r.pk).not_before for r in waits] == [soon, soon, waits[2].not_before, None]
+    [moved] = Event.objects.filter(type="run.released")
+    assert (moved.subject_id, moved.payload["was"], moved.payload["not_before"]) == (waits[0].pk, late.isoformat(), soon.isoformat())
+    assert "opens before that" in moved.payload["why"]
+    assert usage_limit.release_window_waits(project) == []  # once
+    ran(project, timedelta(minutes=30), minute)  # and when it opens, all go
+    assert sorted(usage_limit.release_window_waits(project)) == [r.pk for r in waits[:3]]
+
+
 # --- Resume now (JSW-65) ----------------------------------------------------------------------------------------------
 
 

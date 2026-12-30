@@ -5,7 +5,7 @@ it again. One station has one window, whatever its runs are for, so this belongs
 | | |
 | -- | -- |
 | ``limit_hold`` | the window is closed now, and until when |
-| ``release_window_waits`` | a project's queued runs that waited for it go, once it is open (the sweep, each minute) |
+| ``release_window_waits`` | a project's queued runs that waited for it go, once it is open, or wait no longer than the reset that holds now (the sweep, each minute) |
 | ``window_open`` | the user's word that it is open ("Resume now") |
 | ``queued_resume`` | a limit-stopped run's resume that is queued already |
 | ``paused`` | what a job shows while one of its runs waits for the reset |
@@ -60,7 +60,10 @@ def release_window_waits(project: Project, now=None, *, by: str = "liveness", wh
     a limit resume's own reset) released once ``limit_hold`` holds nothing (JSW-64): ``not_before`` set to now, so the
     sensor requests them on its next tick and liveness counts their queued time from the release, with
     ``run.released`` (``by``, ``why``). Called on the liveness sweep's minute, and by "Resume now" (JSW-65) once the
-    user's word opened the window. The ids released."""
+    user's word opened the window.
+
+    While a limit still holds, one that waits for a later reset than that one's (an older stop's, or another window's)
+    moves up to it (backlog 113): that is when the window opens, whatever stopped it. The ids moved, either way."""
     from . import instance_guard
     from .setup_runs import event
 
@@ -68,20 +71,21 @@ def release_window_waits(project: Project, now=None, *, by: str = "liveness", wh
         return []
     now = now or timezone.now()
     waiting = list(project.runs.filter(status="queued", not_before__gt=now).values_list("pk", flat=True))
-    if not waiting or limit_hold(now) is not None:
-        return []
-    why = why or "a later run proved the usage window reopened"
+    hold = limit_hold(now) if waiting else None
+    until = hold[0] if hold is not None else now
+    why = why or ("a later run proved the usage window reopened" if hold is None else
+                  "the usage window opens before that: the limit that holds now resets then")
     released = []
     for pk in waiting:
         with transaction.atomic():
-            run = Run.objects.select_for_update().filter(pk=pk, status="queued", not_before__gt=now).first()
-            if run is None:  # started, cancelled or released meanwhile
+            run = Run.objects.select_for_update().filter(pk=pk, status="queued", not_before__gt=until).first()
+            if run is None:  # started, cancelled or released meanwhile, or it waits for no later than that
                 continue
             was = run.not_before
-            run.not_before = now
+            run.not_before = until
             run.save(update_fields=["not_before"])
             emit(event(run, "released"), run, {"key": run.issue_key, "job": run.job_id, "was": was.isoformat(),
-                                               "not_before": now.isoformat(), "resume": run.limit_resume,
+                                               "not_before": until.isoformat(), "resume": run.limit_resume,
                                                "by": by, "why": why, **({"now": True} if word else {})})
         released.append(pk)
     return released
