@@ -1838,8 +1838,20 @@ def hook_urls(run: Run) -> dict:
 # --- reading -------------------------------------------------------------------------------------
 
 
-def payload(run: Run | None, line: list[Run] | None = None) -> dict | None:
-    """A run as every reader gets it. ``line``: its line's runs (``go_on.line``), when the caller has them."""
+def payloads(runs) -> list[dict]:
+    """``payload`` of each of ``runs``, a line read once however many of them are in it."""
+    lines: list[go_on.Line] = []
+    found = []
+    for run in runs:
+        line = next((one for one in lines if run.pk in one.place), None)
+        if line is None and go_on.asks_its_line(run):
+            lines.append(line := go_on.read_line(run))
+        found.append(payload(run, line))
+    return found
+
+
+def payload(run: Run | None, line: go_on.Line | None = None) -> dict | None:
+    """A run as every reader gets it. ``line``: its line as read already (``go_on.read_line``), for many runs of one."""
     if run is None:
         return None
     from .qa import station_name
@@ -1991,19 +2003,19 @@ def agent_runs(session, *, live: bool = False, after: int | None = None) -> list
 def assigner_runs(project: Project) -> dict:
     """A project's assigner runs: the latest, and its history."""
     runs = project.runs.filter(kind="assigner").order_by("-created")
-    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
+    return {"latest": payload(runs.first()), "history": payloads(runs[:10])}
 
 
 def instance_runs(instance, kind: str = "executor") -> dict:
     """An instance's runs of ``kind`` (the executor's, the reviewer's): the latest, and its history."""
     runs = instance.own_runs().filter(kind=kind).order_by("-created")
-    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
+    return {"latest": payload(runs.first()), "history": payloads(runs[:10])}
 
 
 def latest_runs(project: Project) -> dict:
     setup = project.runs.filter(kind__in=SETUP_KINDS)
     latest = {kind: payload(setup.filter(kind=kind).order_by("-created").first()) for kind in SETUP_KINDS}
-    latest["history"] = [payload(r) for r in setup.order_by("-created")[:10]]
+    latest["history"] = payloads(setup.order_by("-created")[:10])
     return latest
 
 

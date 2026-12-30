@@ -373,14 +373,14 @@ def prompt(run: Run) -> str:
     return first + "\n".join([intro, *(f"- {files.path_of(f)} (sent as {f.name})" for f in pictures)]) + "\n"
 
 
-def turn_payload(run: Run, chat: int | None = None, unfinished: list[dict] | None = None) -> dict:
-    """A turn: its run as every run reads (``setup_runs.payload``), with the chat it is in (``chat``, when the caller
-    knows it), the message it was sent, the pictures sent with it, its reply, and the subagents that stopped or failed in
+def turn_payload(run: Run, chat: int | None = None, unfinished: list[dict] | None = None, line: go_on.Line | None = None) -> dict:
+    """A turn: its run as every run reads (``setup_runs.payload``), with the chat it is in (``chat``, and it read
+    already, ``line``, when the caller knows them), the message it was sent, the pictures sent with it, its reply, and the subagents that stopped or failed in
     it and never finished (``unfinished``, when the caller read them for the whole chat)."""
     from .setup_runs import payload
 
     sent = [files.payload(f, reverse("playground-chat-file", args=[run.instance_id, f.pk])) for f in run.files.all()]
-    return {**payload(run), "chat": chat or chat_of(run), "message": run.note, "files": sent, "reply": run.report,
+    return {**payload(run, line), "chat": chat or chat_of(run), "message": run.note, "files": sent, "reply": run.report,
             "unfinished_subagents": run_subagents.of_run(run) if unfinished is None else unfinished}
 
 
@@ -490,9 +490,10 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
     about = every if chat is None else chats[chat]
     ids = {r.pk: one for one, rows in chats.items() for r in rows}
     shown = (turns(instance).filter(pk__in=[r.pk for r in about[-TURNS_MAX:]])
-             .select_related("profile", "subagents_profile", "project", "revises").prefetch_related("files"))
+             .select_related("profile", "subagents_profile", "project", "instance", "revises").prefetch_related("files"))
     last = (resumed[chat] if chat is not None else
             max((r for r in resumed.values() if r), key=lambda r: (r.created, r.pk), default=None))
+    lines = {one: go_on.read_line(chats[one][-1], chats[one]) for one in {ids[r.pk] for r in shown}}  # and each chat once
     named: dict[int, list[dict]] = {}  # each session read once, however many turns it had
     for session in dict.fromkeys(r.session_id for r in about if r.session_id):
         named.update(run_subagents.unfinished([r for r in about if r.session_id == session]))
@@ -507,7 +508,7 @@ def read(instance: Instance, chat: int | str | None = None) -> dict:
         "chat": chat,
         "session_id": last.session_id if last is not None else None,  # the session the next message resumes
         "resume": resume_of(last),  # and what it holds (backlog 688)
-        "turns": [turn_payload(r, ids[r.pk], named.get(r.pk, [])) for r in shown],
+        "turns": [turn_payload(r, ids[r.pk], named.get(r.pk, []), lines[ids[r.pk]]) for r in shown],
         "count": len(about),
         "chats": listed,
         "default_profile": {"profile": profiles.payload(profile), "model": model, "effort": effort},

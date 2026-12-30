@@ -165,7 +165,7 @@ def pending(project: Project) -> int:
 
 def latest(instance: Instance) -> dict:
     """The worktree's convert runs: the latest, and its history (the playground's page)."""
-    from .setup_runs import payload
+    from .setup_runs import payload, payloads
 
     runs = instance.own_runs().filter(kind="convert").order_by("-created", "-pk")
-    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
+    return {"latest": payload(runs.first()), "history": payloads(runs[:10])}

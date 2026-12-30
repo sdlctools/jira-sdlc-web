@@ -207,39 +207,69 @@ def deleted(run: Run) -> bool:
     return bool(folders) and not any(os.path.exists(os.path.join(folder, name)) for folder in folders)
 
 
-def conversation(run: Run, rows: list[Run] | None = None) -> GoOn:
-    """How ``run``'s line goes on, whatever way its kind is asked by. ``rows``: the line, when the caller has it."""
+@dataclass(frozen=True)
+class Line:
+    """A line, read once: what every run of it is answered alike, however many runs are asked about (a chat's page asks for
+    each of its turns)."""
+
+    place: dict[int, int]  # each run's, oldest first
+    found: Run | None  # from where it goes on
+    how: str
+    held: str  # why nothing goes on at all just now
+    kept: str  # why ``found``'s conversation doesn't
+
+
+def read_line(run: Run, rows: list[Run] | None = None) -> Line:
+    """The line of ``run``; ``rows``: its runs (``line``), when the caller has them."""
     rows = line(run) if rows is None else rows
     found = last_with_conversation([one for one in rows if not liveness.is_busy(one)])
-    return GoOn(found, _how(found, rows), _refused(run, rows, found))
+    held = _held(run, rows)
+    return Line({one.pk: i for i, one in enumerate(rows)}, found, _how(found, rows), held,
+                _kept(found) if found is not None and not held else "")
 
 
-def _refused(run: Run, rows: list[Run], found: Run | None) -> str:
+def conversation(run: Run, line: Line | None = None) -> GoOn:
+    """How ``run``'s line goes on, whatever way its kind is asked by. ``line``: it read already, when the caller has it."""
+    line = line or read_line(run)
+    return GoOn(line.found, line.how, line.held or (_own(run, line) or line.kept if line.found is not None else ""))
+
+
+def _held(run: Run, rows: list[Run]) -> str:
     if run.instance is not None and (reason := no_place(run.kind, run.instance)):
         return reason
-    if (busy := next((one for one in reversed(rows) if liveness.is_busy(one)), None)) is not None:
-        if busy.status == "cancelled":
-            return f"run {busy.pk} is {liveness.STOPPING}: try again in a few seconds"
-        return f"run {busy.pk} goes on here already: it is {busy.status}"
-    if found is None:
+    busy = next((one for one in reversed(rows) if liveness.is_busy(one)), None)
+    if busy is None:
         return ""
-    order = [one.pk for one in rows]
-    if run.pk in order and order.index(run.pk) < order.index(found.pk):
-        return f"run {found.pk} came after run {run.pk}: go on from that one"
-    if closed := found.reply_closed or run.reply_closed:  # its question was given up on (a request's Stop, JSW-35)
-        return closed
+    if busy.status == "cancelled":
+        return f"run {busy.pk} is {liveness.STOPPING}: try again in a few seconds"
+    return f"run {busy.pk} goes on here already: it is {busy.status}"
+
+
+def _own(run: Run, line: Line) -> str:
+    """Why the line doesn't go on from ``run`` itself."""
+    if line.place.get(run.pk, len(line.place)) < line.place[line.found.pk]:
+        return f"run {line.found.pk} came after run {run.pk}: go on from that one"
+    return line.found.reply_closed or run.reply_closed  # its question was given up on (a request's Stop, JSW-35)
+
+
+def _kept(found: Run) -> str:
     if deleted(found):
-        return f"Claude Code has deleted the conversation of run {found.pk} from the disk: {afresh(run.kind)}"
-    if reason := context_limit.refusal(found, anyway=True, fresh=with_report(run.kind)):
+        return f"Claude Code has deleted the conversation of run {found.pk} from the disk: {afresh(found.kind)}"
+    if reason := context_limit.refusal(found, anyway=True, fresh=with_report(found.kind)):
         return reason
-    if run.kind == PLAN:  # its backlog request comes back with it, unless one of its items is somebody else's by now
+    if found.kind == PLAN:  # its backlog request comes back with it, unless one of its items is somebody else's by now
         from .backlog import kept_from
 
         return kept_from(found)
     return ""
 
 
-def answer(run: Run, rows: list[Run] | None = None) -> GoOn | None:
+def asks_its_line(run: Run) -> bool:
+    """Whether ``answer`` for ``run`` depends on its line at all."""
+    return run.status not in liveness.LIVE and run.kind != HANDOVER and not run.job_id and not run.attempt_id
+
+
+def answer(run: Run, line: Line | None = None) -> GoOn | None:
     """What a person is offered for ``run``; None while it is queued or running: nothing has stopped."""
     if run.status in liveness.LIVE:
         return None
@@ -250,7 +280,7 @@ def answer(run: Run, rows: list[Run] | None = None) -> GoOn | None:
         whose = (f"job {run.job_id}'s, which goes on as one: its page has Retry and Resume" if run.job_id else
                  f"an agent of job {run.attempt.task.block.job_id}, which decides what comes next")
         return GoOn(found, _how(found, [run]), f"run {run.pk} is {whose}")
-    found = conversation(run, rows)
+    found = conversation(run, line)
     if run.kind == CHAT and not found.refused and found.how != RESUME:
         return GoOn(found.run, found.how, f"run {run.pk} is a playground's chat turn: send the next message in its chat "
                                           f"(jsw playground say {run.instance_id})")
@@ -280,7 +310,7 @@ def at_start(run: Run) -> str:
         return f"Claude Code has deleted the conversation of run {before.pk} from the disk" if deleted(before) \
             else end_process(before)
     rows = [one for one in line(run) if one.pk != run.pk]
-    now = conversation(before, rows)
+    now = conversation(before, read_line(before, rows))
     if now.refused:
         return now.refused
     if now.run is None or now.run.pk != before.pk:
