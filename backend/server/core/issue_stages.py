@@ -55,7 +55,7 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import timezone as dt_timezone
 
-from . import go_on, timeline
+from . import go_on, liveness, timeline
 from .landing import landed
 from .landing import paused as landing_paused
 from .models import Instance, MachineAnswer, Project, Run, RunAsk
@@ -134,14 +134,21 @@ def _failed(stage: dict, entry: dict) -> dict:
     if why not in STOPPED:
         return {**stage, "state": "failed", "action": "start", "note": d["error"] or d["marker"] or d["status"]}
     stopped = {"why": why, "by": d["cancelled_by"], "resets_at": (d["limit"] or {}).get("resets_at")}
-    # Continue is this hub's own, and only with a conversation to go on with.
-    here = why != "cancelled" or (entry["station"] == timeline.HUB and _way(entry).run is not None)
-    return {**stage, "state": "pending", "action": STOPPED[why] if here else "start", "stopped": stopped,
+    return {**stage, "state": "pending", "action": _way_on(entry, why), "stopped": stopped,
             "note": d["error"] or d["status"] if why == "full" else ""}
 
 
-def _way(entry: dict) -> go_on.GoOn:
-    return go_on.answer(Run.objects.get(pk=entry["detail"]["run"]))
+def _way_on(entry: dict, why: str) -> str:
+    """What the user can do about a run that stopped: go on with it only where the rule lets it (``core.go_on``), else start a
+    new one; nothing ("") while its process still ends, or once its worktree was wiped and the issue has no other."""
+    if entry["station"] != timeline.HUB:
+        return "start" if why == "cancelled" else STOPPED[why]  # Continue is this hub's own
+    run = Run.objects.select_related("instance").get(pk=entry["detail"]["run"])
+    if liveness.is_busy(run) or (run.instance is not None and run.instance.retired and not Instance.objects.filter(
+            project=run.project_id, issue_key=run.issue_key).exclude(state__in=Instance.RETIRED).exists()):
+        return ""
+    way = go_on.answer(run)
+    return STOPPED[why] if why == "full" or (way.run is not None and not way.refused) else "start"
 
 
 def _standing(entries: list[dict]) -> list[dict]:
