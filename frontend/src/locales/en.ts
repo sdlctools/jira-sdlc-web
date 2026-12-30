@@ -2723,6 +2723,7 @@ const en = {
           title: "Go on with it after all this time?",
           ended: "It ended {{when}}, {{ago}}.",
           ago_one: "a day ago",
+          ago_two: "{{count}} days ago",
           ago_other: "{{count}} days ago",
           issueDone: "Its issue {{key}} is Done.",
           requestFailed: "Its backlog request {{id}} had failed: it comes back with its items.",
