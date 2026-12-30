@@ -248,7 +248,8 @@ def _finish_run(pk: int) -> str | None:
     from .setup_runs import event, run_dir
 
     with transaction.atomic():
-        run = Run.objects.select_for_update().filter(pk=pk).first()
+        # ``of``: a row's order joins its project, whose row an event of any other act needs at its commit (JSW-177).
+        run = Run.objects.select_for_update(of=("self",)).filter(pk=pk).first()
         if run is None:
             return None
         now = timezone.now()
@@ -269,7 +270,7 @@ def _finish_run(pk: int) -> str | None:
 def _finish_simple(model, event: str, extra):
     def finish(pk: int) -> str | None:
         with transaction.atomic():
-            row = model.objects.select_for_update().filter(pk=pk).first()
+            row = model.objects.select_for_update(of=("self",)).filter(pk=pk).first()  # as in _finish_run
             if row is None or not (reason := lost(row)):
                 return None
             row.status, row.finished, row.error = "failed", timezone.now(), reason

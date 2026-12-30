@@ -15,12 +15,15 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
-from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_again, run_watch, setup_runs, usage_limit, worker_proc
+from core import (backlog, convert, instance_ops, instances, jobs, landing, liveness, merge_screen, resolutions, run_again, run_watch,
+                  setup_runs, usage_limit, worker_proc)
+from core.instances import Seen, sync_project_instances
 from core.models import BacklogItem, Event, Instance, InstanceOp, Landing, Resolution, Run
 from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
+from core.tests.test_backlog_tags import on_postgres
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
 from core.tests.test_jobs import GONE, agent, end, proposed_and_run
 from core.tests.test_setup_runs import project, staff  # noqa: F401 - fixtures
@@ -700,6 +703,157 @@ def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypat
             assert f"item {held.pk}" in said[0] and f"request {other.pk}" in said[0]
             assert BacklogItem.objects.get(pk=items[0].pk).status == "triaged"  # nothing half taken
             backlog.discard_request(other, by="s")
+
+
+# --- two acts of one project, each on rows of its own ---------------------------------------------------------------------------
+#
+# Neither may take the project's row on the way: the models are ordered by it, so a lock that doesn't say ``of`` takes it too.
+
+
+def beside(first, table: str, second) -> list:
+    """What each answered: ``first``, held where it has just locked rows of ``table``, and ``second``, begun there: ``first`` goes
+    on once it has ended or waits for a lock. A refusal is its words; a deadlock, which a caller gets as a 500, the error."""
+    said, begun = {}, []
+
+    def act(who, call):
+        try:
+            said[who] = call()
+        except (RunRefused, backlog.BacklogRefused, instance_ops.OpRefused, resolutions.ResolutionRefused) as exc:
+            said[who] = str(exc)
+        except DatabaseError as exc:
+            said[who] = exc
+
+    def in_its_own():
+        try:
+            act("second", second)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=in_its_own)
+
+    def waits() -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_stat_clear_snapshot()")  # else a transaction reads one picture of it again and again
+            cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                           "AND wait_event_type = 'Lock'")
+            return cursor.fetchone()[0] > 0
+
+    def hold(execute, sql, *rest):
+        answer = execute(sql, *rest)
+        if not begun and " FOR " in sql and f'FROM "{table}"' in sql:
+            begun.append(True)
+            thread.start()
+            until = time.monotonic() + 30
+            while thread.is_alive() and not waits():
+                assert time.monotonic() < until
+                time.sleep(0.01)
+        return answer
+
+    with connection.execute_wrapper(hold):
+        act("first", first)
+    assert begun, f"it never locked a row of {table}"
+    thread.join(60)
+    assert not thread.is_alive()
+    return [said["first"], said["second"]]
+
+
+def at_work(row, **fields) -> Run:
+    """A run in ``row``'s worktree, in the middle of its work."""
+    now = timezone.now()
+    return Run.objects.create(**{"project": row.project, "kind": "executor", "instance": row, "issue_key": row.issue_key,
+                                 "checkout_path": row.worktree_path, "status": "running", "started": now, "heartbeat_at": now,
+                                 **fields})
+
+
+@pytest.fixture
+def others(project, tmp_path):  # noqa: F811
+    """Two more issues of the project, each with its worktree."""
+    rows = []
+    for n in (8, 9):
+        path = tmp_path / f"worktree-APP-{n}"
+        path.mkdir()
+        rows.append(Instance.objects.create(project=project, worktree_path=str(path), branch=f"feature/APP-{n}-a", issue_key=f"APP-{n}",
+                                            n=n + 5, state="absent", checked_at=timezone.now()))
+    return rows
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+def test_a_run_starts_while_another_of_the_project_is_being_queued(project, instance, others, fake):  # noqa: F811
+    """The one being queued looks at every run at work, and the one that starts holds its row: it was lost by that, with
+    Claude never started and nothing said until the sweep missed its heartbeat."""
+    run = queue_executor(others[0], by="s")
+    said = beside(lambda: queue_executor(instance, by="s"), "core_project", lambda: run_setup(run.pk)["status"])
+    assert isinstance(said[0], Run) and said[1] == "done", said
+    run.refresh_from_db()
+    assert run.status == "done" and len(fake.started()) == 1 and len(finishes(run)) == 1
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("act", ["wipe", "merge", "op"])
+def test_a_run_on_one_issue_beside_a_wipe_or_a_merge_on_another(project, instance, others, fake, monkeypatch, act):  # noqa: F811
+    """With a third at work, which the run being queued looks at, holding the project meanwhile: both are done."""
+    other, third = others
+    at_work(third)
+    monkeypatch.setattr(landing, "refusal", lambda instance: "")
+    monkeypatch.setattr(instance_ops, "execute", lambda op: {})
+    op = InstanceOp.objects.create(instance=other, action="stop") if act == "op" else None
+    said = beside(lambda: queue_executor(instance, by="s"), "core_run", {
+        "wipe": lambda: instance_ops.queue_op(other, "wipe", by="ada"), "merge": lambda: landing.queue_landing(other, by="ada"),
+        "op": lambda: instance_ops.run_op(op.pk)}[act])
+    assert isinstance(said[0], Run) and isinstance(said[1], {"wipe": InstanceOp, "merge": Landing, "op": dict}[act]), said
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("act", ["an op ends", "a stop beside a start", "a merge", "the resolver", "the limit's release"])
+def test_a_run_is_queued_while_another_act_holds_what_it_looks_at(project, instance, others, fake, monkeypatch, act):  # noqa: F811
+    """The same worktree's row, or a run's that waits for its reset: whoever has it wants nothing the queue holds."""
+    monkeypatch.setattr(instance_ops, "execute", lambda op: {})
+    monkeypatch.setattr(instance_ops, "checkout_for", lambda instance: instance.worktree_path)
+    monkeypatch.setattr(landing, "refusal", lambda instance: "")
+    monkeypatch.setattr(resolutions, "_conflict", lambda instance: "conflict in a.py")
+    op = InstanceOp.objects.create(instance=instance, action="stop") if act == "an op ends" else None
+    if act == "a stop beside a start":
+        now = timezone.now()
+        InstanceOp.objects.create(instance=instance, action="start", status="running", started=now, heartbeat_at=now)
+    waiting = at_work(others[0], status="queued", started=None, heartbeat_at=None, not_before=timezone.now() + timedelta(hours=2)) \
+        if act == "the limit's release" else None
+    said = beside(lambda: queue_executor(instance, by="s"), "core_project", {
+        "an op ends": lambda: instance_ops.run_op(op.pk)["status"],
+        "a stop beside a start": lambda: instance_ops.queue_op(instance, "stop", by="ada"),
+        "a merge": lambda: landing.queue_landing(instance, by="ada").status,
+        "the resolver": lambda: resolutions.start(instance, by="ada"),
+        "the limit's release": lambda: usage_limit.release_window_waits(project)}[act])
+    assert isinstance(said[0], Run), said
+    assert said[1] == {"an op ends": "done", "a stop beside a start": "a start is already running", "a merge": "queued",
+                       "the resolver": f"a {said[0].get_kind_display()} run is queued for this worktree (run {said[0].pk})",
+                       "the limit's release": [waiting.pk] if waiting else None}[act]
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("act", ["the instances' sync", "a conversion", "merged outside", "a conflict lifted", "a resolution's second review"])
+def test_what_writes_the_projects_worktrees_lets_an_event_of_the_project_through(project, instance, fake, monkeypatch, act):  # noqa: F811
+    """An event points at its project, which its commit checks while it holds the events' lock: these want that one next."""
+    acts = {"the instances' sync": (lambda: sync_project_instances(project), "instance.state"),
+            "a conversion": (lambda: convert.adopt(run), "instance.converted"),
+            "merged outside": (lambda: landing.merged_outside(instance.pk, "by hand"), "instance.merged_outside"),
+            "a conflict lifted": (lambda: resolutions.lifted(instance.pk, "conflict in a.py"), "resolution.started"),
+            "a resolution's second review": (lambda: resolutions.review_again(instance, by="ada"), "resolution.started")}
+    does, says = acts[act]
+    monkeypatch.setattr(instances, "read_project_instances", lambda project: [
+        Seen(worktree_path=instance.worktree_path, branch=instance.branch, issue_key="APP-7", state="stale")])
+    run = at_work(instance, kind="convert", status="done", outcome="converted", finished=timezone.now())
+    if act == "a conversion":
+        Instance.objects.filter(pk=instance.pk).update(kind="playground", issue_key="")
+    if act == "a resolution's second review":
+        Resolution.objects.create(project=project, instance=instance, issue_key="APP-7", status="failed", by="hand",
+                                  worktree_path=instance.worktree_path)
+    said = beside(does, "core_instance", lambda: backlog.add(project, {"title": "A"}, by="s"))
+    assert not any(isinstance(one, DatabaseError) for one in said) and isinstance(said[1], BacklogItem), said
+    assert Event.objects.filter(type=says).count() == 1
 
 
 # --- the database, between the process and its row ----------------------------------------------------------------------------

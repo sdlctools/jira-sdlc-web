@@ -78,7 +78,7 @@ def release_window_waits(project: Project, now=None, *, by: str = "liveness", wh
     released = []
     for pk in waiting:
         with transaction.atomic():
-            run = Run.objects.select_for_update().filter(pk=pk, status="queued", not_before__gt=until).first()
+            run = Run.objects.select_for_update(of=("self",)).filter(pk=pk, status="queued", not_before__gt=until).first()
             if run is None:  # started, cancelled or released meanwhile, or it waits for no later than that
                 continue
             was = run.not_before

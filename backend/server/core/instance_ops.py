@@ -970,7 +970,8 @@ def run_op(op_id: int) -> dict:
         except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
             seen = None
     with transaction.atomic():
-        op = InstanceOp.objects.select_for_update().filter(pk=op.pk).first()
+        # The op's row, then the worktree's: never the project's, which its order joins (JSW-177).
+        op = InstanceOp.objects.select_for_update(of=("self",)).filter(pk=op.pk).first()
         if op is None or op.status != "running":  # ended elsewhere (core.liveness)
             return {"skipped": True}
         op.status, op.error, op.finished = ("failed" if error else "done"), error[:2000], timezone.now()

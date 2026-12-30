@@ -139,7 +139,7 @@ def adopt(run: Run) -> Instance | None:
     branch = worktree_branch(row.worktree_path)  # git before the transaction, never between it and its emit
     with transaction.atomic():
         Project.objects.select_for_update(no_key=True).filter(pk=run.project_id).first()
-        row = Instance.objects.select_for_update().filter(pk=run.instance_id).first()
+        row = Instance.objects.select_for_update(of=("self",)).filter(pk=run.instance_id).first()
         if row is None or row.kind != "playground" or row.retired:
             return None
         was = row.branch

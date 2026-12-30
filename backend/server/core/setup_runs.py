@@ -1264,9 +1264,10 @@ def _run_claimed(run: Run, token: str) -> dict:
     @contextmanager
     def starting():
         """Its row held while its process starts and its pid is kept: a cancel that came first starts none, one that comes
-        now waits, and finds a process to end (JSW-177)."""
+        now waits, and finds a process to end (JSW-177). Its row alone: runs are ordered by their project, so without ``of``
+        the project's is taken too, which a run being queued holds while it waits for this one."""
         with transaction.atomic():
-            row = Run.objects.select_for_update().filter(pk=run.pk).first()
+            row = Run.objects.select_for_update(of=("self",)).filter(pk=run.pk).first()
             yield row is not None and row.status == "running"
 
     tail = run_activity.Tail(stream, run.model)  # its activity, read on each beat (JSW-47)
