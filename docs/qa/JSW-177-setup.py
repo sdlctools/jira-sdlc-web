@@ -60,10 +60,11 @@ NEVER = {"status": "failed", "spoke": False, "exit_code": None,
 
 # --- the issues -----------------------------------------------------------------------------------------------------------
 issues = [("The basket keeps its rows", "limit"), ("Search by colour", "cancelled"), ("Export the orders", "never started"),
-          ("Print an invoice", "failed"), ("Sort by price", "its conversation is gone"), ("Share a list", "went on")]
+          ("Print an invoice", "failed"), ("Sort by price", "its conversation is gone"), ("Share a list", "went on"), ("Print the old lists", "long ago")]
 rows = []
-for n, (summary, _) in enumerate(issues, 1):
-    JiraIssue.objects.update_or_create(project=project, key=f"ONA-{n}", defaults={"summary": summary, "type": "Task", "status": "In Progress"})
+for n, (summary, how) in enumerate(issues, 1):
+    JiraIssue.objects.update_or_create(project=project, key=f"ONA-{n}", defaults={
+        "summary": summary, "type": "Task", "status": "Done" if how == "long ago" else "In Progress"})
     rows.append(place(f"feature/ONA-{n}", "issue", f"ONA-{n}"))
 
 limited = run("executor", 60, 20, rows[0], **LIMIT)
@@ -78,6 +79,7 @@ first = run("executor", 200, 180, rows[5], **CANCELLED)
 run("executor", 170, 120, rows[5], revises=first, session_id=first.session_id, note="Leave the old links as they are.", status="done",
     report="Lists can be shared.\n\nQA: none, because nothing shows in a browser", size=820_000)
 run("reviewer", 100, 90, rows[5], size=820_000, **CANCELLED)
+run("executor", 40 * 24 * 60 + 60, 40 * 24 * 60 + 20, rows[6], **CANCELLED)
 
 # --- the Stack tab ----------------------------------------------------------------------------------------------------------
 run("survey", 300, 280, **CANCELLED)
