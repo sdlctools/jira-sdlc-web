@@ -683,13 +683,7 @@ def test_a_plan_goes_on_while_its_end_is_failing_its_request(project, fake, monk
 def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypatch):  # noqa: F811
     """One of the two gets it, never both, and the other is told who has it."""
     for _ in range(4):  # whichever comes first
-        req, items = _request(project, "A", "B")
-        fake.mode("ok")
-        req = backlog.plan(req, by="s")
-        run_setup(req.run_id)
-        Run.objects.filter(pk=req.run_id).update(status="cancelled", error="cancelled by ada", issue_keys=[])
-        backlog.BacklogRequest.objects.filter(pk=req.pk).update(status="failed", error="cancelled by ada")
-        BacklogItem.objects.filter(pk__in=[i.pk for i in items]).update(status="triaged", request=None)
+        req, items = _failed_plan(project, fake, "A", "B")
         said = at_once(lambda: queue_resume(Run.objects.get(pk=req.run_id), by="s"),
                        lambda: backlog.make_request(project, [items[1].pk], title="Other", by="s"))
         req.refresh_from_db()
@@ -854,6 +848,41 @@ def test_what_writes_the_projects_worktrees_lets_an_event_of_the_project_through
     said = beside(does, "core_instance", lambda: backlog.add(project, {"title": "A"}, by="s"))
     assert not any(isinstance(one, DatabaseError) for one in said) and isinstance(said[1], BacklogItem), said
     assert Event.objects.filter(type=says).count() == 1
+
+
+def _failed_plan(project, fake, *titles):  # noqa: F811
+    """A request whose planning run was cancelled: it failed, and its items are triaged again."""
+    req, items = _request(project, *titles)
+    fake.mode("ok")
+    req = backlog.plan(req, by="s")
+    run_setup(req.run_id)
+    Run.objects.filter(pk=req.run_id).update(status="cancelled", error="cancelled by ada", issue_keys=[])
+    backlog.BacklogRequest.objects.filter(pk=req.pk).update(status="failed", error="cancelled by ada")
+    BacklogItem.objects.filter(pk__in=[i.pk for i in items]).update(status="triaged", request=None)
+    return req, items
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+def test_a_request_goes_on_while_one_of_its_items_is_merged_into_another(project, fake):  # noqa: F811
+    """The newer into the older, both the request's: the merge takes the two in the order the request does."""
+    req, (older, newer) = _failed_plan(project, fake, "A", "B")
+    said = beside(lambda: backlog.merge(newer, older, by="ada"), "core_backlogitem",
+                  lambda: queue_resume(Run.objects.get(pk=req.run_id), by="s"))
+    assert isinstance(said[0], BacklogItem) and f"item {newer.pk} (B)" in said[1] and "is merged by now" in said[1], said
+    req.refresh_from_db()
+    assert req.status == "failed" and BacklogItem.objects.get(pk=older.pk).status == "triaged"
+
+
+@on_postgres
+@pytest.mark.django_db(transaction=True)
+def test_a_request_goes_on_while_a_new_one_wants_its_item_beside_a_newer(project, fake):  # noqa: F811
+    req, (one, _) = _failed_plan(project, fake, "A", "B")
+    newer = backlog.triage(backlog.add(project, {"title": "C"}, by="s"), by="s")
+    said = beside(lambda: queue_resume(Run.objects.get(pk=req.run_id), by="s"), "core_backlogitem",
+                  lambda: backlog.make_request(project, [newer.pk, one.pk], title="Other", by="ada"))
+    assert isinstance(said[0], Run) and said[1] == f"item {one.pk} is in request: a request takes triaged items", said
+    assert BacklogItem.objects.get(pk=newer.pk).status == "triaged"
 
 
 # --- the database, between the process and its row ----------------------------------------------------------------------------

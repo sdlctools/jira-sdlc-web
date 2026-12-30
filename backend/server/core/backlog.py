@@ -211,6 +211,14 @@ def _lock(item: BacklogItem) -> BacklogItem:
     return BacklogItem.objects.select_for_update(no_key=True).get(pk=item.pk)
 
 
+def _lock_items(**which) -> dict[int, BacklogItem]:
+    """Several items, held as ``_lock`` holds one, by their ids. Only they, never their project (which their own order would
+    join), and always in one order: a request that goes on holds its items while it waits for the project's lock, so
+    whatever takes the same items must wait for them with nothing of that in hand (JSW-177)."""
+    rows = BacklogItem.objects.select_for_update(no_key=True, of=("self",)).filter(**which).order_by("pk")
+    return {item.pk: item for item in rows}
+
+
 def _emit_item(what: str, item: BacklogItem, by: str, **extra) -> None:
     emit(f"backlog_item.{what}", item, {"by": by, "status": item.status, **extra})
 
@@ -345,8 +353,8 @@ def merge(item: BacklogItem, into: BacklogItem | int, *, by: str) -> BacklogItem
     by = _by(by)
     into_pk = into.pk if isinstance(into, BacklogItem) else into
     with transaction.atomic():
-        item = _lock(item)
-        target = BacklogItem.objects.select_for_update().filter(pk=into_pk).first()
+        found = _lock_items(pk__in={item.pk, into_pk})  # both at once: a request that goes on may want the two (JSW-177)
+        item, target = found[item.pk], found.get(into_pk)
         if target is None or target.project_id != item.project_id:
             raise BacklogRefused(f"no item {into_pk} in this project", 400)
         if target.pk == item.pk:
@@ -421,7 +429,7 @@ def _ids(value) -> list[int]:
 
 
 def _locked_items(project: Project, ids: list[int]) -> list[BacklogItem]:
-    found = {item.pk: item for item in BacklogItem.objects.select_for_update().filter(project=project, pk__in=ids)}
+    found = _lock_items(project=project, pk__in=ids)
     missing = [pk for pk in ids if pk not in found]
     if missing:
         raise BacklogRefused(f"no item {missing[0]} in this project", 400)
@@ -780,8 +788,7 @@ def advance(project: Project) -> int:
 def _items_back(req: BacklogRequest, *, lock: bool = False) -> tuple[list[BacklogItem], str]:
     """A failed request's items, in its order, and why it can't have them back ("" when it can)."""
     ids = list(req.entries.values_list("item_id", flat=True))
-    rows = BacklogItem.objects.select_for_update() if lock else BacklogItem.objects
-    found = {item.pk: item for item in rows.filter(pk__in=ids).order_by("pk")}
+    found = _lock_items(pk__in=ids) if lock else {item.pk: item for item in BacklogItem.objects.filter(pk__in=ids).order_by("pk")}
     for item in found.values():
         if item.request_id == req.pk:  # taken back already, in the transaction that asks
             continue
