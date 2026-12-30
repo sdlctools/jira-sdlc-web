@@ -401,6 +401,19 @@ describe("the issue view", () => {
     expect(screen.queryByRole("button", { name: "Plan work…" })).not.toBeInTheDocument();
   });
 
+  it("says of a run that goes on with one that stopped that it carries it on, not that it revises it (JSW-177)", async () => {
+    const executor = [
+      run({ id: 61, issue_key: "JSW-20", instance: 4, revises: 60, continues: true, note: "Keep the old links.", revisable: true }),
+      run({ id: 60, issue_key: "JSW-20", instance: 4, status: "cancelled", cancelled_by: "ada", error: "cancelled by ada", exit_code: null }),
+    ];
+    setUp(true, { ...LIVE, runs: { ...LIVE.runs, executor } });
+    renderApp("/issues/JSW-20/executor");
+    const tab = await screen.findByTestId("issue-executor");
+    expect(within(tab).getByTestId("issue-executor-row-61-revises")).toHaveTextContent("carries on run 60");
+    expect(await within(tab).findByTestId("issue-executor-run-revises")).toHaveTextContent("Carries on run 60");
+    expect(within(tab).getByTestId("issue-executor-run-note")).toHaveTextContent("Said with it: Keep the old links.");
+  });
+
   it("shows every reviewer run as the same row, in order, the landing's own review and a revision said", async () => {
     // JSW-23's: 50 asked for changes, 52 approved, 57 reviewed the landing PR during landing 2.
     const reviewer = [

@@ -63,7 +63,7 @@ function RunRow({ run, order, total, own, render, meta, headingLevel = 2, panelT
           <Chip size="small" variant="outlined" label={t(order === total ? "issue.runOrderLatest" : "issue.runOrder", { n: order, total })} data-testid={`${testId}-order`} />
           {run.landing_review !== null && <Chip size="small" color="info" variant="outlined" label={t("issue.runLandingReview")} data-testid={`${testId}-landing-review`} />}
           {/* A chat's turn goes on from the one before it: no revision. */}
-          {run.revises !== null && run.kind !== "playground" && <Chip size="small" variant="outlined" label={t("issue.runRevises", { id: run.revises })} data-testid={`${testId}-revises`} />}
+          {run.revises !== null && run.kind !== "playground" && <Chip size="small" variant="outlined" label={t(run.continues === true ? "timeline.run.continues" : "issue.runRevises", { id: run.revises })} data-testid={`${testId}-revises`} />}
         </>
       }
       preview={<span dir="ltr">{new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(at))}</span>}

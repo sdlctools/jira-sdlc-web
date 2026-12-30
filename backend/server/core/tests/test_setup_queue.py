@@ -155,7 +155,7 @@ def test_one_that_fails_three_times_fails_at_once_and_says_why(queued, monkeypat
         daemon.tick()
     run.refresh_from_db()
     assert len(daemon.tried) == 3 and taken == []
-    assert (run.status, run.error) == ("failed", "it never started: Dagster tried 3 times, and the last try ended with: "
+    assert (run.status, run.error) == ("failed", "Dagster couldn't start it: it tried 3 times, and the last try ended with: "
                                                  "RuntimeError: no space left on device (try 3)")
     assert run.finished is not None and daemon.tick() == []
     [event] = Event.objects.filter(type="setup_run.finished", subject_id=run.pk)

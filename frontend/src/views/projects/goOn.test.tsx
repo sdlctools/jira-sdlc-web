@@ -86,12 +86,12 @@ describe("a run that stopped, and its one way on (JSW-177)", () => {
   it("one that never started names the run that goes on, and holds what it never said in the field", async () => {
     queues(11);
     panel(run({ id: 10, status: "failed", started: null, session_id: "", exit_code: null, note: "Use the new API.", revises: 9, continues: true,
-      error: "it never started: Dagster tried 3 times, and the last try ended with: ImportError: no module", go_on: { from: 9, how: "continue", refused: "" } }));
+      error: "Dagster couldn't start it: it tried 3 times, and the last try ended with: ImportError: no module", go_on: { from: 9, how: "continue", refused: "" } }));
     const box = await screen.findByTestId("run-stopped");
     expect(within(box).getByTestId("run-stopped-why")).toHaveTextContent("It ended before it began, so it changed nothing: run 9 is what goes on.");
     expect(within(box).queryByTestId("run-stopped-background")).toBeNull();  // nothing of it ever ran
     expect(screen.getByTestId("run-error")).toHaveTextContent("The run never started");
-    expect(screen.getByTestId("run-error")).toHaveTextContent("Dagster tried 3 times");
+    expect(screen.getByTestId("run-error")).toHaveTextContent("it tried 3 times");
     expect(within(box).getByRole("textbox")).toHaveValue("Use the new API.");
     await userEvent.click(within(box).getByRole("button", { name: "Continue" }));
     expect(setup.continueRun).toHaveBeenCalledWith("app", 10, "Use the new API.");

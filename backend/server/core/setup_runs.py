@@ -294,7 +294,6 @@ RUN_ENV_EXTRA = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "TERM", "CLAUDE_CONFIG_DIR", 
 
 
 DATABASE_GONE = (OperationalError, InterfaceError)
-NEVER_TOOK = "it never started"  # how the error of a run begins whose every start failed (``never_started``)
 
 
 class RunRefused(ValueError):
@@ -1176,7 +1175,7 @@ def never_started(run_id: int, *, starts: int, why: str) -> dict:
     """A queued run that Dagster was asked for ``starts`` times and that no start took (``pipeline.setup.next_start``, JSW-177):
     failed at once, with ``why``, Dagster's own words. One taken or cancelled meanwhile is left as it is."""
     run = Run.objects.select_related("project", "job").get(pk=run_id)
-    return _fail(run, f"{NEVER_TOOK}: Dagster tried {starts} times, and the last try ended with: {why}", queued=True)
+    return _fail(run, f"Dagster couldn't start it: it tried {starts} times, and the last try ended with: {why}", queued=True)
 
 
 def _fail(run: Run, why: str, *, queued: bool = False) -> dict:
