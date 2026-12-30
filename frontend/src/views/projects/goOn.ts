@@ -15,6 +15,13 @@ export type GoOnDraft = { run: number; text: string };
 export const stoppedShort = (run: SetupRun) =>
   run.go_on !== null && (run.go_on.how === "continue" || run.go_on.how === "start" || (run.go_on.how === "resume" && run.outcome !== "limit_stopped"));
 
+const DAY_MS = 24 * 3600_000;
+
+/** Whether what a run had started in the background is still worth a word: it can go on, so its worktree is there, and it ended
+ * within the last day. */
+export const mayStillRun = (run: SetupRun, now: number) =>
+  run.go_on !== null && run.go_on.refused === "" && run.finished !== null && now - Date.parse(run.finished) < DAY_MS;
+
 /** What `run` was to say and never did, since it ended before it had a conversation: it is in the field already. */
 const undelivered = (run: SetupRun) =>
   run.go_on !== null && run.go_on.from !== null && run.go_on.from !== run.id && run.limit_resume !== true ? run.note : "";

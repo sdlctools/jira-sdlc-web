@@ -11,7 +11,10 @@ import RestartAltRoundedIcon from "@mui/icons-material/RestartAltRounded";
 import type { SetupRun } from "../../api/setup";
 import { InlineAlert } from "../../design-system/components/feedback";
 import { TextInputField } from "../../design-system/components/forms";
+import { useNow } from "../shared/useNow";
+import { mayStillRun } from "./goOn";
 import { RoomNote } from "./RunContextLimit";
+import { QUIET_TICK_MS } from "./runActivityState";
 
 type Props = {
   run: SetupRun;
@@ -41,6 +44,7 @@ type Props = {
  */
 export default function RunStopped({ run, why, acts, off, blocked = "", message, onMessage, onContinue, onResume, over, testId }: Props) {
   const { t } = useTranslation();
+  const now = useNow(QUIET_TICK_MS);
   const way = run.go_on;
   const held = off || blocked !== "";
   const noRoom = run.room?.state === "none";  // at its context limit, no round starts in its session: the note below says so
@@ -60,7 +64,7 @@ export default function RunStopped({ run, why, acts, off, blocked = "", message,
   return (
     <InlineAlert severity="warning" testId={testId}>
       {why ?? <StoppedWhy run={run} testId={`${testId}-why`} />}
-      {way !== null && way.from === run.id && run.status !== "done" && (
+      {way !== null && way.from === run.id && run.status !== "done" && mayStillRun(run, now) && (
         <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>
       )}
       {acts && way !== null && way.how !== "start" && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}

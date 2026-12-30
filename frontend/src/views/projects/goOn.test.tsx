@@ -18,7 +18,8 @@ vi.mock("../../api/profiles", async (importOriginal) => ({ ...(await importOrigi
 import * as setup from "../../api/setup";
 import SkillRunPanel, { type SkillReviseTexts, type SkillRunTexts } from "./SkillRunPanel";
 
-const AT = "2026-12-30T09:30:00Z";
+const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString();
+const AT = ago(1);
 const run = (over: Partial<SetupRun> = {}): SetupRun => served({
   id: 9, kind: "executor", status: "done", requested_by: "s", note: "", created: AT, started: AT, finished: AT, session_id: "5e1d", exit_code: 0,
   outcome: "", marker: "", pr_url: "", cost_usd: 1.5, error: "", waiting: 0, revises: null, revisable: true, issue_key: "APP-7",
@@ -143,6 +144,21 @@ describe("a run that stopped, and its one way on (JSW-177)", () => {
     panel(run());
     expect(await screen.findByTestId("run-revise")).toBeEnabled();
     expect(screen.queryByTestId("run-stopped")).toBeNull();
+  });
+
+  it.each([
+    ["ended two days ago", { finished: ago(48) }],
+    ["can't go on: its worktree was wiped", { revisable: false, go_on: { from: 9, how: "continue" as const, refused: "wiped by ada: this instance is kept read-only" } }],
+  ])("says nothing of commands in the background of one that %s", async (_what, over) => {
+    panel(cancelled(over));
+    expect(await screen.findByTestId("run-stopped")).toBeInTheDocument();
+    expect(screen.queryByTestId("run-stopped-background")).toBeNull();
+  });
+
+  it.each([[1, 1], [48, 0]])("the usage limit's notice says it of one that ended %i hours ago: %i", async (hours, times) => {
+    panel(run({ status: "failed", outcome: "limit_stopped", resumable: true, finished: ago(hours), limit: { window: "seven_day", resets_at: null } }));
+    await screen.findByTestId("run-limit");
+    expect(screen.queryAllByTestId("run-limit-background")).toHaveLength(times);
   });
 
   it("offers nothing where the run is history, and still says what happened", async () => {

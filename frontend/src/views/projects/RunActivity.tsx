@@ -10,6 +10,7 @@ import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "../shared/useNow";
+import { mayStillRun } from "./goOn";
 import { RoomNote } from "./RunContextLimit";
 import { limitLabel, overTime, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
 
@@ -152,7 +153,7 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
       {passed && resets !== null
         ? t("setup.runs.limit.bodyReset", { window: windowName, when: when(resets) })
         : t("setup.runs.limit.body", { window: windowName })}
-      <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>
+      {mayStillRun(run, now) && <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>}
       {canResume && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}
     </InlineAlert>
   );
