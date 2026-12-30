@@ -354,13 +354,6 @@ def test_a_word_about_the_window_isnt_recorded_when_nothing_was_queued(project, 
 
 
 @pytest.mark.django_db
-def test_a_review_that_stopped_goes_on_without_asking_for_qa_again(project, instance, monkeypatch):  # noqa: F811
-    run = ran(queue_executor(instance, by="s", kind="reviewer"), **CANCELLED)
-    monkeypatch.setattr("core.qa.review_refusal", lambda instance: "QA is required")
-    assert queue_resume(run, by="s").revises_id == run.pk
-
-
-@pytest.mark.django_db
 def test_a_resolver_that_was_stopped_and_goes_on_is_still_one(project, instance):  # noqa: F811
     from core.resolutions import MODE_LINE, is_resolver
 

@@ -384,13 +384,10 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
 
     if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
         raise RunRefused(f"QA: no browser on {qa.station_name()}: this station doesn't run QA (Settings → QA)")
-    # QA required (JSW-51): a review waits for QA on the code it would review. A resolution's review and a resume carry
-    # on what was already let through, one that stopped short too. (No landing queues a reviewer since JSW-87: the lander lands, JSW-88.)
-    if kind == "reviewer" and resolution is None and not carries_on(revises):
-        if reason := qa.review_refusal(instance):
-            raise RunRefused(reason)
-        if revises is None and (line := qa.report_line(instance)):
-            note = f"{note}\n{line}".strip()
+    if in_worktree and resolution is None and (reason := _qa_holds(kind, instance, revises)):
+        raise RunRefused(reason)
+    if kind == "reviewer" and resolution is None and revises is None and (line := qa.report_line(instance)):
+        note = f"{note}\n{line}".strip()
     with transaction.atomic():
         # The project's lock, then the worktree's: a wipe, a landing and the merge screen are asked for under that one, so
         # whichever comes second sees the other. ``no_key``: their rows may point at both meanwhile (JSW-177).
@@ -473,6 +470,18 @@ def _no_place(kind: str, instance) -> str:
     from .convert import refusal
 
     return refusal(instance)
+
+
+def _qa_holds(kind: str, instance, revises: Run | None) -> str:
+    """Why QA holds a run back that judges an issue's code ("" when it doesn't), a new one and one that goes on alike, asked as
+    it is queued and as it starts (JSW-177): under "QA required" a review waits for QA on the code as it is now (JSW-51), and
+    a QA run goes on only with the code it had looked at, since its verdict counts for the code at its end. Never asked of a
+    merge conflict's resolution review."""
+    from . import qa
+
+    if kind == "reviewer":
+        return qa.review_refusal(instance)
+    return qa.moved_refusal(instance, revises) if kind == "qa" and revises is not None else ""
 
 
 def carries_on(revises: Run | None) -> bool:
@@ -564,6 +573,11 @@ def _way_on(run: Run, *, anyway: bool) -> go_on.GoOn:
         from .convert import waits
 
         waits(run.instance, anyway)
+    if run.kind == PLAYGROUND and run.instance is not None and not anyway:  # as a message waits for it (JSW-177)
+        from .playground_agents import INSTEAD, refusal
+
+        if reason := refusal(run.instance, INSTEAD):
+            raise RunRefused(reason)
     return found
 
 
@@ -1162,15 +1176,9 @@ def run_setup(run_id: int) -> dict:
     # Never on an instance, whose Dagster defines no setup_run job (JSW-126): one more guard, if it ever did.
     if reason := instance_guard.refusal(f"start {_what(run.kind)}", key=run.issue_key):
         return _fail(run, reason)
-    if run.kind == "reviewer" and run.instance_id is not None:  # queued before the pause, starting after it (JSW-32)
-        from .landing import paused
-        from .models import Instance, Resolution
-
-        instance = Instance.objects.filter(pk=run.instance_id).first()
-        review_of = Resolution.objects.filter(review_run=run).first()  # a resolution's own review (JSW-33)
-        if instance is not None and (reason := paused(instance, review_of=review_of)):
-            return _fail(run, reason)
     try:
+        if run.instance_id is not None and (reason := _not_now(run)):
+            return _fail(run, reason)
         # It may have waited for hours (JSW-177): asked again whether its conversation goes on, and from there.
         if run.revises_id and (reason := go_on.at_start(run)):
             return _fail(run, reason)
@@ -1179,6 +1187,20 @@ def run_setup(run_id: int) -> dict:
         raise  # says nothing of the run: core.liveness reads how it ended from its stream, or finds it lost
     except Exception as exc:  # noqa: BLE001 - the row must finish
         return _fail(run, f"{type(exc).__name__}: {exc}")
+
+
+def _not_now(run: Run) -> str:
+    """Why ``run``, which judges an issue's code, doesn't start after all, though it was let in as it was queued: the issue was
+    paused since (JSW-32), or its code moved on, or QA on it is owed (JSW-177)."""
+    from .landing import paused
+    from .models import Resolution
+
+    if run.kind not in ("reviewer", "qa"):
+        return ""
+    review_of = Resolution.objects.filter(review_run=run).first()  # a resolution's own review (JSW-33)
+    if run.kind == "reviewer" and (reason := paused(run.instance, review_of=review_of)):
+        return reason
+    return "" if review_of is not None else _qa_holds(run.kind, run.instance, run.revises)
 
 
 def never_started(run_id: int, *, starts: int, why: str) -> dict:
@@ -1229,6 +1251,8 @@ def _run_claimed(run: Run, token: str) -> dict:
         from .qa import evidence_dir
 
         evidence_dir(run).mkdir(parents=True, exist_ok=True)
+        # The code it begins with, for one whose end nobody reads (its end keeps the code then, ``_end``).
+        Run.objects.filter(pk=run.pk).update(heads=reviewed_heads(run))
     if run.kind == job_runs.KIND:
         job_runs.prepare(run, folder)
     stream, stderr, mcp_config = folder / "stream.jsonl", folder / "stderr.txt", folder / "mcp.json"

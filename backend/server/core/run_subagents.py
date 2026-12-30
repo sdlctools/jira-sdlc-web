@@ -108,7 +108,7 @@ def ask(run: Run, *, by: str, agent=None, little_room: bool = False) -> Run:
     """The one press: ``run``'s session asked to resume its subagents the limit stopped. ``little_room``: also in a
     conversation with little room left, which whoever presses was told (backlog 1148). :class:`setup_runs.RunRefused`
     with the reason."""
-    from . import go_on, instance_guard, playground_chat, setup_runs
+    from . import go_on, instance_guard, playground_agents, playground_chat, setup_runs
     from .run_again import subagents_request
 
     instance_guard.refuse("ask a session to resume its subagents", key=run.issue_key)
@@ -123,6 +123,8 @@ def ask(run: Run, *, by: str, agent=None, little_room: bool = False) -> Run:
         return setup_runs.queue_revision(run, by=by, note=request, agent=agent, little_room=little_room)
     if run.instance is None:
         raise setup_runs.RunRefused("its playground is gone")
+    if reason := playground_agents.refusal(run.instance, playground_agents.INSTEAD):
+        raise setup_runs.RunRefused(reason)
     try:
         return playground_chat.say(run.instance, request, by=by, agent=agent, chat=playground_chat.chat_of(run),
                                    little_room=little_room)
