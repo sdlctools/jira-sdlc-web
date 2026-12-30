@@ -9,6 +9,7 @@ import type { Followup, RunAsk, SetupRun } from "../../api/setup";
 import type { ToolRule, ToolRules } from "../../api/toolRules";
 import { expectNoAxeViolations } from "../../test/axe";
 import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
+import he from "../../locales/he";
 import AppThemeWithLang from "../../theme/AppThemeWithLang";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
 import RunAsks from "./AskCards";
@@ -113,6 +114,11 @@ describe("a permission card's allows (JSW-38)", () => {
     );
     expect(screen.getByTestId("asks-7-decided")).toHaveTextContent(/Monitor allowed by the rule Monitor, set for this run at .+ by ada/);
     expect(screen.getByTestId("asks-10-decided")).toHaveTextContent("WebSearch allowed by ada · and for the project from now on: WebSearch");
+  });
+
+  it("starts each decided line in Hebrew with a Hebrew word, so the line isn't laid out left to right", () => {
+    const { allowedBy, deniedBy, allowedByRule: rules } = he.setup.asks;
+    for (const line of [allowedBy, deniedBy, ...Object.values(rules)]) expect(line).toMatch(/^[\u05d0-\u05ea]/);
   });
 });
 
