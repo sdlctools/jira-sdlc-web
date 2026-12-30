@@ -21,7 +21,7 @@
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
 | ``POST projects/<slug>/runs/<id>/resume/`` ``{note?, now?, anyway?, little_room?}`` | as its revise | the way on for a run that stopped (JSW-177): Continue after a cancel, a failure or a lost run, Resume after the usage limit; 400 with the rule's reason (``core.go_on``) |
-| ``POST projects/<slug>/runs/<id>/subagents/resume/`` | as its revise | its session asked to resume its subagents that the usage limit stopped (``core.run_subagents.ask``): a playground's turn, as its chat's next message; another run, as its revision. 201 with the run queued; 400 with the reason, as when none is |
+| ``POST projects/<slug>/runs/<id>/subagents/resume/`` ``{little_room?}`` | as its revise | its session asked to resume its subagents that the usage limit stopped (``core.run_subagents.ask``): a playground's turn, as its chat's next message; another run, as its revision. 201 with the run queued; 400 with the reason, as when none is |
 | ``POST projects/<slug>/runs/<id>/relink/`` | staff, the lead (``plan``) | read a finished run's record from the world again (JSW-128, ``setup_runs.relink``): an assigner's issues from Jira (its backlog request moves on), an executor's or a reviewer's PRs from GitHub; 409 a live run, another kind, a world that couldn't be read |
 
 Reads are open like the rest of the API (the stack binds to 127.0.0.1); every write needs a staff
@@ -417,7 +417,8 @@ class ProjectSetupActions:
             authentication_classes=AUTH)
     def run_subagents_resume(self, request, slug=None, run_id=None):
         """The one press on a run that went on without its subagents: its session is asked to resume those the usage limit
-        stopped (``core.run_subagents.ask``). 201 with the run queued."""
+        stopped (``core.run_subagents.ask``); with ``little_room: true`` in a conversation with little room left too. 201
+        with the run queued."""
         from . import run_subagents
 
         if (refused := signed_in(request) or object_body_response(request)) is not None:
@@ -428,7 +429,8 @@ class ProjectSetupActions:
         if (refused := actor_allows(request, *_run_scope(run))) is not None:
             return refused
         try:
-            asked = run_subagents.ask(run, by=actor_name(request), agent=agent_session_of(request))
+            asked = run_subagents.ask(run, by=actor_name(request), agent=agent_session_of(request),
+                                      little_room=request.data.get("little_room") is True)
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(asked), status=201)

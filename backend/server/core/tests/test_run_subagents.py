@@ -246,6 +246,19 @@ def test_on_an_issues_run_the_press_is_a_revision(playground, staff):  # noqa: F
     assert (asked.kind, asked.revises_id) == ("survey", run.pk) and '- "Reader 1", agent id a1' in asked.note
 
 
+@pytest.mark.parametrize("kind", ["playground", "survey"])
+def test_with_little_room_the_press_goes_on_once_it_was_said(playground, staff, monkeypatch, kind):  # noqa: F811
+    """Backlog 1148: it was refused with "or go on anyway", which the button couldn't do."""
+    run = _run(playground, kind=kind, **({} if kind == "playground" else {"instance": None}), usage={"context": 850},
+               activity={"context": 850, "window": 9000})
+    monkeypatch.setattr("core.run_limits.tokens_for", lambda project, kind: 900)
+    _agent(playground, "a1", _at(58).limit(), description="Reader 1")
+    r = _press(staff, run)
+    assert r.status_code == 400 and "or go on anyway" in r.json()["error"]
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/subagents/resume/", {"little_room": True}, format="json")
+    assert r.status_code == 201 and Run.objects.get(pk=r.json()["id"]).revises_id == run.pk, r.json()
+
+
 def test_the_press_is_refused_when_nothing_waits_for_it(playground, staff, client):  # noqa: F811
     run = _run(playground)
     _agent(playground, "a1", _at(58).says("API Error: 529 Overloaded", isApiErrorMessage=True))

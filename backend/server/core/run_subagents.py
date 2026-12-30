@@ -104,8 +104,9 @@ def to_resume(run: Run) -> list[Standing]:
             if one.state == "limit" or (one.state == "lost" and one.worked == run.pk)]
 
 
-def ask(run: Run, *, by: str, agent=None) -> Run:
-    """The one press: ``run``'s session asked to resume its subagents the limit stopped. :class:`setup_runs.RunRefused`
+def ask(run: Run, *, by: str, agent=None, little_room: bool = False) -> Run:
+    """The one press: ``run``'s session asked to resume its subagents the limit stopped. ``little_room``: also in a
+    conversation with little room left, which whoever presses was told (backlog 1148). :class:`setup_runs.RunRefused`
     with the reason."""
     from . import go_on, instance_guard, playground_chat, setup_runs
     from .run_again import subagents_request
@@ -119,10 +120,11 @@ def ask(run: Run, *, by: str, agent=None) -> Run:
     if not (request := subagents_request([one for one in to_resume(run) if one.state == "limit"])):
         raise setup_runs.RunRefused(f"none of run {run.pk}'s subagents is stopped on the usage limit")
     if run.kind != setup_runs.PLAYGROUND:
-        return setup_runs.queue_revision(run, by=by, note=request, agent=agent)
+        return setup_runs.queue_revision(run, by=by, note=request, agent=agent, little_room=little_room)
     if run.instance is None:
         raise setup_runs.RunRefused("its playground is gone")
     try:
-        return playground_chat.say(run.instance, request, by=by, agent=agent, chat=playground_chat.chat_of(run))
+        return playground_chat.say(run.instance, request, by=by, agent=agent, chat=playground_chat.chat_of(run),
+                                   little_room=little_room)
     except playground_chat.ChatRefused as exc:
         raise setup_runs.RunRefused(str(exc)) from None
