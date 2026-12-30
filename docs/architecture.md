@@ -290,7 +290,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   worker would have (`liveness.end_unseen`, `setup_runs.end_unwatched`), with its report, outcome and cost, `finished` when
   its stream last grew, `exit_code` null. Every request that fails for it is one 503 (`core/database_down.py`), which the
   page says above every screen while its reads wait (`frontend/src/api/databaseDown.ts`); Postgres comes back with Docker
-  (`stack.d/README.md`). Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
+  (`stack.d/README.md`). An api that starts while the database is down starts all the same (backlog item 1154:
+  `core/management/commands/runserver.py`, for the LAN listener too): it says so in its log in one line, answers those
+  503s, and works again within seconds of the database's return, with no restart. Django's own `runserver` checks the
+  migrations before it listens, fails, and waits for a file to change; every other error at the start still stops it, a
+  database that answers and refuses the app (a wrong password) among them. Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
   is refused while it would kill work (`pipeline/busy.py`, JSW-97, the one busy check): a Dagster run from `QUEUED`
   to `CANCELING` of any kind but the safe ones (the syncs, `liveness`, `statuscheck`, `station-sync`: redone by their
   schedule or sensor), or a row `liveness.live_work` names (a skill run, an op, a setup or story action, a landing,

@@ -29,11 +29,11 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
+    "core",  # before staticfiles, which has a runserver too: the first app's is the one that runs (backlog 1154)
     "django.contrib.staticfiles",
     "rest_framework",
     "django_filters",
     "drf_spectacular",
-    "core",
 ]
 
 MIDDLEWARE = [
