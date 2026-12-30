@@ -46,6 +46,18 @@ from .models import Run
 
 RESUME, CONTINUE, CHANGES, START = "resume", "continue", "changes", "start"
 CHAT, HANDOVER, CONVERT, PLAN = "playground", "handover", "convert", "assigner"
+# What the person can do where a conversation can't go on, by the kind of run: each names what its page, and ``jsw``, have.
+AFRESH = {CHAT: "start a new chat", PLAN: "plan a new request", CONVERT: "start it over"}
+
+
+def afresh(kind: str) -> str:
+    return AFRESH.get(kind, "start a fresh run")
+
+
+def with_report(kind: str) -> str:
+    """``afresh``, for a conversation at its context limit, or near it: what it left undone is in its report."""
+    return {CHAT: afresh(CHAT), PLAN: "plan a new request with what its report says is left"}.get(
+        kind, f"{afresh(kind)}, with its report as the note")
 
 
 @dataclass(frozen=True)
@@ -217,9 +229,8 @@ def _refused(run: Run, rows: list[Run], found: Run | None) -> str:
     if closed := found.reply_closed or run.reply_closed:  # its question was given up on (a request's Stop, JSW-35)
         return closed
     if deleted(found):
-        return f"Claude Code has deleted the conversation of run {found.pk} from the disk: start again"
-    fresh = {"fresh": "start a new chat"} if run.kind == CHAT else {}
-    if reason := context_limit.refusal(found, anyway=True, **fresh):
+        return f"Claude Code has deleted the conversation of run {found.pk} from the disk: {afresh(run.kind)}"
+    if reason := context_limit.refusal(found, anyway=True, fresh=with_report(run.kind)):
         return reason
     if run.kind == PLAN:  # its backlog request comes back with it, unless one of its items is somebody else's by now
         from .backlog import kept_from

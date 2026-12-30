@@ -568,7 +568,7 @@ def _way_on(run: Run, *, anyway: bool) -> go_on.GoOn:
     if found.refused:
         raise RunRefused(found.refused)
     if found.run is None:
-        raise RunRefused(f"run {run.pk} ended before it had a conversation, and so did any before it: start it again")
+        raise RunRefused(f"run {run.pk} ended before it had a conversation, and so did any before it: {go_on.afresh(run.kind)}")
     if run.kind == "convert" and run.instance is not None:
         from .convert import waits
 
@@ -584,7 +584,7 @@ def _way_on(run: Run, *, anyway: bool) -> go_on.GoOn:
 def _queue_from(found: Run, *, by: str, note: str, agent, anyway: bool, little_room: bool, **more) -> Run:
     """The run that goes on with ``found``'s conversation, on its profile. With little room left in it, it says so and starts
     only with ``anyway`` or ``little_room``; at its context limit never (``context_limit.refusal``)."""
-    if reason := context_limit.refusal(found, anyway=anyway or little_room):
+    if reason := context_limit.refusal(found, anyway=anyway or little_room, fresh=go_on.with_report(found.kind)):
         raise RunRefused(reason)
     if reason := go_on.end_process(found, go_on.line(found)):  # before the project's lock: it can take seconds
         raise RunRefused(reason)

@@ -786,8 +786,9 @@ def _items_back(req: BacklogRequest, *, lock: bool = False) -> tuple[list[Backlo
         if item.request_id == req.pk:  # taken back already, in the transaction that asks
             continue
         if item.request_id is not None:
+            free = "take it out of that one first, or " if item.request.status == "draft" else ""  # only a draft is changed
             return [], (f"item {item.pk} ({item.title}) of its backlog request {req.pk} is in request {item.request_id} by now: "
-                        "take it out of that one first, or plan a new request")
+                        f"{free}plan a new request without it")
         if item.status != "triaged":
             return [], (f"item {item.pk} ({item.title}) of its backlog request {req.pk} is {item.get_status_display()} by now: "
                         "plan a new request")

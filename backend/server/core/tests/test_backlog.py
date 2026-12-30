@@ -879,9 +879,12 @@ def test_a_cancelled_plan_that_goes_on_has_its_items_again_or_says_who_has_one(
     run = ends(req.run, "cancelled", world)
     assert standing(req) == ("failed", [], ["triaged"])
     other = backlog.make_request(project, [items[1].pk], title="Other", by="s")
-    said = (f"item {items[1].pk} (Finding 1) of its backlog request {req.pk} is in request {other.pk} by now: take it out of "
-            "that one first, or plan a new request")
+    held = f"item {items[1].pk} (Finding 1) of its backlog request {req.pk} is in request {other.pk} by now: "
+    said = f"{held}take it out of that one first, or plan a new request without it"
     assert setup_runs.payload(run)["go_on"]["refused"] == said  # beforehand, on the page and in jsw
+    BacklogRequest.objects.filter(pk=other.pk).update(status="planning")  # only a draft can be changed
+    assert setup_runs.payload(run)["go_on"]["refused"] == f"{held}plan a new request without it"
+    BacklogRequest.objects.filter(pk=other.pk).update(status="draft")
     r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", {}, format="json")
     assert (r.status_code, r.json()["error"]) == (400, said)
     assert standing(req)[0] == "failed" and Run.objects.count() == 1

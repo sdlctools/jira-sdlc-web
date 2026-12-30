@@ -112,7 +112,7 @@ def test_with_no_conversation_anywhere_it_is_started_again(project, instance):  
     assert shown(run) == {"from": None, "how": "start", "refused": ""}
     assert not setup_runs.payload(Run.objects.get(pk=run.pk))["revisable"]
     for act in (lambda: queue_resume(run, by="s"), lambda: queue_revision(run, by="s", note="x")):
-        with pytest.raises(RunRefused, match=f"run {run.pk} is cancelled|ended before it had a conversation.*start it again"):
+        with pytest.raises(RunRefused, match=f"run {run.pk} is cancelled|ended before it had a conversation.*start a fresh run"):
             run.refresh_from_db()
             act()
 
@@ -226,11 +226,33 @@ def test_at_its_context_limit(project, instance, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(("kind", "afresh", "with_report"), [
+    ("executor", "start a fresh run", "start a fresh run, with its report as the note"),
+    ("survey", "start a fresh run", "start a fresh run, with its report as the note"),
+    ("assigner", "plan a new request", "plan a new request with what its report says is left"),
+    ("convert", "start it over", "start it over, with its report as the note"),
+    ("chat", "start a new chat", "start a new chat"),
+])
+def test_each_kind_is_told_what_can_be_done_instead(project, instance, playground, monkeypatch, kind, afresh, with_report):  # noqa: F811
+    """No refusal names a way that its reader doesn't have: a request has no "start again", nor has a chat."""
+    run = ran({"executor": lambda: queue_executor(instance, by="s"), "survey": lambda: queue_run(project, "survey", by="s"),
+               "assigner": lambda: queue_assigner(project, by="s", request="Plan it."), "convert": lambda: queue_convert(playground, by="s"),
+               "chat": lambda: playground_chat.say(playground, "Go on.", by="s")}[kind](), **(LIMIT if kind == "chat" else CANCELLED))
+    cf.conversation("/somewhere/else", "another")  # there are conversations on the disk, and this one's isn't among them
+    assert shown(run)["refused"] == f"Claude Code has deleted the conversation of run {run.pk} from the disk: {afresh}"
+    cf.conversation("/somewhere/else", run.session_id)
+    Run.objects.filter(pk=run.pk).update(usage={"context": 950}, activity={"context": 950, "window": 9000})
+    monkeypatch.setattr("core.run_limits.tokens_for", lambda project, kind: 900)
+    assert shown(run)["refused"] == (f"the conversation of run {run.pk} is at its context limit (950 of 900 tokens): {with_report}, "
+                                     "or raise the limit (Setup, Run limits)")
+
+
+@pytest.mark.django_db
 def test_a_conversation_claude_code_deleted(project, instance):  # noqa: F811
     run = ran(queue_executor(instance, by="s"), **CANCELLED)
     assert shown(run)["refused"] == ""  # no folder of conversations to read: nothing says that it was deleted
     cf.conversation(instance.worktree_path, "another")
-    assert shown(run)["refused"] == f"Claude Code has deleted the conversation of run {run.pk} from the disk: start again"
+    assert shown(run)["refused"] == f"Claude Code has deleted the conversation of run {run.pk} from the disk: start a fresh run"
     cf.conversation("/somewhere/else", run.session_id)  # kept under another folder's name: still there
     assert shown(run)["refused"] == ""
     projects = Path(os.environ["JSW_CLAUDE_PROJECTS_DIR"])
