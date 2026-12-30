@@ -20,6 +20,7 @@
 | ``POST projects/<slug>/setup/runs/<id>/asks/<ask>/answer/`` | staff | answer a question ``{answers: [{id, pick, text}]}`` or ``{reply}`` (an agent recording the user's own answer adds ``relayed: true``, JSW-55); decide a permission ``{allow, note?, scope?, rule?}`` (slice 4b; ``scope`` ``run`` / ``project``, JSW-38: never an agent's) |
 | ``POST projects/<slug>/setup/runs/<id>/cancel/`` | staff | stop a queued or running run |
 | ``projects/<slug>/runs/<id>/stream/``, ``…/cancel/``, ``…/revise/``, ``…/asks/<ask>/answer/`` | as above | the same, for any run of the project: an executor's too (slice 6a) |
+| ``POST projects/<slug>/runs/<id>/resume/`` ``{note?, now?, anyway?, little_room?}`` | as its revise | the way on for a run that stopped (JSW-177): Continue after a cancel, a failure or a lost run, Resume after the usage limit; 400 with the rule's reason (``core.go_on``) |
 | ``POST projects/<slug>/runs/<id>/subagents/resume/`` | as its revise | its session asked to resume its subagents that the usage limit stopped (``core.run_subagents.ask``): a playground's turn, as its chat's next message; another run, as its revision. 201 with the run queued; 400 with the reason, as when none is |
 | ``POST projects/<slug>/runs/<id>/relink/`` | staff, the lead (``plan``) | read a finished run's record from the world again (JSW-128, ``setup_runs.relink``): an assigner's issues from Jira (its backlog request moves on), an executor's or a reviewer's PRs from GitHub; 409 a live run, another kind, a world that couldn't be read |
 
@@ -377,16 +378,20 @@ class ProjectSetupActions:
     @action(detail=True, methods=["post"], url_path=r"runs/(?P<run_id>[0-9]+)/resume",
             authentication_classes=AUTH)
     def run_resume(self, request, slug=None, run_id=None):
-        """Resume after the reset (JSW-47): a run that stopped on the usage limit, resumed in its session at once when
-        its window has reset, else queued not before the reset (``not_before``). ``{now: true}`` (JSW-65): Resume now,
-        the user's word that the window is open (``queue_resume``); a resume already queued is released, not queued
-        twice. A job's run too, under its job's rule (``jobs.refusal``: staff or the lead, ``plan``, JSW-100). 201 with
-        the resume."""
+        """The way on for a run that stopped (JSW-177, ``setup_runs.queue_resume``): Continue, in its session, with ``note``
+        (a message, which may be empty); after the usage limit, Resume (JSW-47): at once when its window has reset, else
+        queued not before the reset (``not_before``). ``{now: true}`` (JSW-65): Resume now, the user's word that the
+        window is open; a resume already queued is released, not queued twice; refused for a run that didn't stop on the
+        limit. ``anyway`` and ``little_room``: as a revision's. A job's run after the limit too, under its job's rule
+        (``jobs.refusal``: staff or the lead, ``plan``, JSW-100). 201 with the run queued."""
         if (refused := signed_in(request) or object_body_response(request)) is not None:
             return refused
-        now = request.data.get("now", False)
-        if not isinstance(now, bool):
-            return Response({"error": "now: true or false"}, status=400)
+        given = {name: request.data.get(name, False) for name in ("now", "anyway", "little_room")}
+        if wrong := next((name for name, value in given.items() if not isinstance(value, bool)), None):
+            return Response({"error": f"{wrong}: true or false"}, status=400)
+        note = request.data.get("note", "")
+        if not isinstance(note, str):
+            return Response({"error": "note: a text"}, status=400)
         run = self._run(run_id)
         if run is None:
             return Response({"error": f"no run {run_id} for this project"}, status=404)
@@ -402,7 +407,8 @@ class ProjectSetupActions:
         elif (refused := actor_allows(request, *_run_scope(run))) is not None:
             return refused
         try:
-            resumed = queue_resume(run, by=actor_name(request), resume_now=now, agent=agent_session_of(request))
+            resumed = queue_resume(run, by=actor_name(request), note=note, resume_now=given["now"], anyway=given["anyway"],
+                                   little_room=given["little_room"], agent=agent_session_of(request))
         except RunRefused as exc:
             return _refused(exc)
         return Response(run_payload(resumed), status=201)

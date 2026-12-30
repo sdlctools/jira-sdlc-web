@@ -24,8 +24,12 @@ A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished
 cancelled one keeps its status and error, and gets ``finished``; a landing whose set had merged is ``done``,
 ``_finish_landing``). A lost run's process group is
 killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MCP config (a pid
-on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
+on its own word could be anyone's by now), and by that process's start from there on (``worker_proc.kill_group``: a number
+given out again meanwhile is never hit); its asks expire and its MCP config (it holds the run's
 token) is removed.
+
+**A cancelled run holds what it works in until it has finished** (``BUSY``, JSW-177): its status says cancelled at once, but its
+process ends on its next beat and its end is recorded after that. Whoever asks whether a worktree is free asks that.
 
 A ``paused`` ``Landing`` (JSW-33: it met a merge conflict and waits for its resolution) isn't live: no Dagster run
 holds it, so nothing here expires it; a new landing carries it on (``core.resolutions.resume``).
@@ -62,6 +66,7 @@ import logging
 from datetime import timedelta
 
 from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import asks, worker_proc
@@ -76,6 +81,9 @@ RUNNING_LOST_AFTER = timedelta(seconds=45)
 PROCESS_GONE_AFTER = timedelta(seconds=30)
 KILL_GRACE_S = 5.0
 LIVE = ("queued", "running")
+STOPPING = "still stopping"
+# The runs that hold what they work in: queued, running, or cancelled with the process still ending (JSW-177).
+BUSY = Q(status__in=LIVE) | Q(status="cancelled", finished__isnull=True)
 # How each of ``lost``'s reasons starts: a row it finished keeps its reason in ``error``, which ``was_lost`` reads back.
 LOST_RUNNING = "lost: "
 NEVER_STARTED = "never started within "
@@ -127,6 +135,24 @@ def beat(model, pk: int):
         reconnect_if_broken()
         return model.objects.filter(pk=pk, status="running").update(heartbeat_at=timezone.now()) == 1
     return beat_now
+
+
+def beat_ending(run: Run) -> None:
+    """The heartbeat of a run whose process is gone and whose end is being read, a cancelled one's too: until that is
+    recorded, a sweep that found it silent would finish the row without it."""
+    reconnect_if_broken()
+    Run.objects.filter(pk=run.pk, status__in=("running", "cancelled"), finished__isnull=True).update(
+        heartbeat_at=timezone.now())
+
+
+def is_busy(run: Run) -> bool:
+    """``BUSY``, of a row already read."""
+    return run.status in LIVE or (run.status == "cancelled" and run.finished is None)
+
+
+def standing(run: Run) -> str:
+    """A busy run in a word: ``queued``, ``running`` or ``still stopping``."""
+    return STOPPING if run.status == "cancelled" else run.status
 
 
 def reconnect_if_broken() -> None:
@@ -204,9 +230,10 @@ def ended_unseen(run: Run) -> bool:
 
 def kill(run: Run) -> bool:
     """Kill the run's process group, when its pid still names the run's own process; whether it did."""
-    if not process_alive(run):
+    start = worker_proc.own_start(run.pid, run_marker(run)) if run.pid else None
+    if start is None:
         return False
-    return worker_proc.kill_group(run.pid, grace_s=KILL_GRACE_S)
+    return worker_proc.kill_group(run.pid, start=start, grace_s=KILL_GRACE_S)
 
 
 # --- finishing a lost row ------------------------------------------------------------------------
@@ -418,7 +445,7 @@ def live_work() -> list[tuple[str, int, str]]:
     for model in RESTART_LOSES:
         rows = model.objects.filter(status__in=LIVE)
         if model is Run:
-            rows |= Run.objects.filter(status="cancelled", finished__isnull=True)
+            rows = Run.objects.filter(BUSY)
         work += [(model.__name__, row.pk, _work_label(row)) for row in rows.order_by("pk")
                  if not lost(row) and not (model is Run and unfinished_cancel(row))]
     return work

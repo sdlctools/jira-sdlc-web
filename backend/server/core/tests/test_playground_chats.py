@@ -227,7 +227,7 @@ def test_a_turn_stopped_on_the_limit_resumes_in_an_older_chat(playground, staff,
     assert called["argv"][called["argv"].index("--resume") + 1] == first.session_id
     assert TOLD in called["stdin"] and "continue where you stopped" in called["stdin"]
     # Not once its chat has gone on after it.
-    with pytest.raises(RunRefused, match="last turn of a chat"):
+    with pytest.raises(RunRefused, match="came after run"):
         queue_resume(first, by="s")
 
 

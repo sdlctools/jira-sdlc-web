@@ -153,9 +153,7 @@ def _waits_until(run: Run) -> datetime | None:
 
 
 def _then(run: Run) -> Again | str | None:
-    from .go_on import session_made
-
-    return again(run, timezone.now(), session=session_made(run))
+    return again(run, timezone.now())
 
 
 class RunAgents:

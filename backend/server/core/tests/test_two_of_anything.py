@@ -1,0 +1,480 @@
+"""**Two of anything** (JSW-177): one run has one process, one conversation has one run going on with it, a request's item is
+one request's, and an end is recorded once, whoever acts in the same second.
+
+Each case meets on purpose: two threads at a barrier, or the second act put exactly where it hurts (between a run's claim and
+its process, between a process's end and its record). The threads need real locks, which CI's Postgres has; on SQLite the
+one writer stands in for them. The fake CLI writes a line for each process it starts, so a second one can't hide."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from django.db import connection
+from django.utils import timezone
+
+from core import instance_ops, jobs, landing, liveness, merge_screen, setup_runs, usage_limit, worker_proc
+from core.models import Event, InstanceOp, Landing, Resolution, Run
+from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
+from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
+from core.tests.test_jobs import GONE, agent, end, proposed_and_run
+from core.tests.test_setup_runs import project, staff  # noqa: F401 - fixtures
+
+RESETS = 1795896600  # 2026-11-28 20:10 UTC: past
+FAKE = r'''#!PYTHON
+import json, os, signal, subprocess, sys, time
+mode = os.environ.get("FAKE_CLAUDE", "ok")
+sys.stdin.read()
+with open(os.environ["FAKE_ARGS"] + ".started", "a") as f:
+    f.write(json.dumps({"pid": os.getpid(), "argv": sys.argv[1:]}) + "\n")
+def say(event):
+    print(json.dumps(event), flush=True)
+flag = "--resume" if "--resume" in sys.argv else "--session-id"
+say({"type": "system", "subtype": "init", "session_id": sys.argv[sys.argv.index(flag) + 1]})
+say({"type": "assistant", "message": {"id": "m1", "model": "fake", "content": [{"type": "text", "text": "Working."}]}})
+if mode == "hang":
+    time.sleep(40)
+if mode in ("limit", "limit_alive"):
+    say({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": RESETS}})
+    say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
+         "api_error_type": "rate_limit_error", "result": "You've hit your 5-hour limit · resets 8:10pm (UTC)"})
+if mode == "limit_alive":  # a command it had started in the background is still running, so it stays
+    child = subprocess.Popen(["sleep", "40"])
+    open(os.environ["FAKE_ARGS"] + ".child", "w").write(str(child.pid))
+    child.wait()
+if mode == "limit":
+    sys.exit(1)
+say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.", "total_cost_usd": 0.1})
+'''.replace("RESETS", str(RESETS))
+
+
+@pytest.fixture
+def fake(tmp_path, settings, monkeypatch, synced):  # noqa: F811
+    script, log = tmp_path / "claude", tmp_path / "args.json"
+    script.write_text(FAKE.replace("#!PYTHON", "#!" + sys.executable))
+    script.chmod(0o755)
+    settings.JSW_CLAUDE_BIN = str(script)
+    settings.JSW_PLUGIN_ROOT = tmp_path / "plugin"
+    monkeypatch.setenv("FAKE_ARGS", str(log))
+    monkeypatch.setattr(setup_runs, "HEARTBEAT_S", 0.2)
+    monkeypatch.setattr(setup_runs, "reviewed_heads", lambda run: {})
+
+    class Fake:
+        child = Path(f"{log}.child")
+
+        @staticmethod
+        def mode(name: str) -> None:
+            monkeypatch.setenv("FAKE_CLAUDE", name)
+
+        @staticmethod
+        def started() -> list[dict]:
+            path = Path(f"{log}.started")
+            return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    return Fake
+
+
+def in_the_background(run: Run) -> threading.Thread:
+    """``run``'s worker, until its process has said something."""
+    def work():
+        try:
+            run_setup(run.pk)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    stream, until = setup_runs.run_dir(run) / "stream.jsonl", time.monotonic() + 20
+    while time.monotonic() < until and not (stream.exists() and "assistant" in stream.read_text()):
+        time.sleep(0.02)
+    return thread
+
+
+def at_once(*acts) -> list:
+    """What each act answered, all begun together: a run, or a refusal's words."""
+    barrier, said = threading.Barrier(len(acts)), [None] * len(acts)
+
+    def act(i, call):
+        try:
+            barrier.wait(20)
+            said[i] = call()
+        except (RunRefused, jobs.JobRefused) as exc:
+            said[i] = str(exc)
+        finally:
+            connection.close()
+
+    threads = [threading.Thread(target=act, args=(i, call)) for i, call in enumerate(acts)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert not any(thread.is_alive() for thread in threads)
+    return said
+
+
+def ended(instance, fake, mode="ok", **fields) -> Run:  # noqa: F811
+    fake.mode(mode)
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    if fields:
+        Run.objects.filter(pk=run.pk).update(**fields)
+    run.refresh_from_db()
+    return run
+
+
+def stopped(instance, fake) -> Run:  # noqa: F811
+    """A run that was cancelled in the middle of its work, its process gone."""
+    return ended(instance, fake, status="cancelled", error="cancelled by ada")
+
+
+def finishes(run: Run) -> list[dict]:
+    return [e.payload for e in Event.objects.filter(subject_type="Run", subject_id=run.pk, type__endswith="run.finished")]
+
+
+# --- two that go on ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["cancelled", "limit"])
+def test_continue_pressed_twice_in_the_same_second_queues_one_run(project, instance, fake, mode):  # noqa: F811
+    """On two pages, or on the page and in jsw: the other caller is told which run it was."""
+    run = stopped(instance, fake) if mode == "cancelled" else ended(instance, fake, "limit")
+    said = at_once(*[lambda who=who: queue_resume(Run.objects.get(pk=run.pk), by=who) for who in ("ada", "ben", "lead-1")])
+    [queued] = [one for one in said if isinstance(one, Run)]
+    assert list(run.revisions.all()) == [queued]
+    others = [one for one in said if one is not queued]
+    assert len(others) == 2 and all(f"run {queued.pk}" in one for one in others), said
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_job_resumes_a_run_and_the_user_presses_resume_now_in_the_same_second(project, monkeypatch):  # noqa: F811
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    with monkeypatch.context() as patch:  # it ended, and nothing has moved the job on yet
+        patch.setattr(jobs, "run_ended", lambda run: None)
+        run = end(agent(job, "backend"), status="failed", outcome="limit_stopped", session_id="sess-a", pid=GONE,
+                  limit_window="five_hour", limit_resets_at=timezone.now() + timedelta(hours=2))
+    at_once(lambda: jobs.advance(jobs.Job.objects.get(pk=job.pk)),
+            lambda: jobs.resume_run(jobs.Job.objects.get(pk=job.pk), Run.objects.get(pk=run.pk), by="s", now=True))
+    [resumed] = run.revisions.all()
+    assert resumed.status == "queued"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("press", ["run", "job"])
+def test_the_jobs_own_resume_started_just_before_the_press(project, monkeypatch, press):  # noqa: F811
+    """The press read the run as stopped; by the time it holds the job, the job's own resume runs already."""
+    job = proposed_and_run(project, [{"op": "drop", "node": "plugin"}])
+    jobs.start_agent(job, "backend", by="m")
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "run_ended", lambda run: None)
+        run = end(agent(job, "backend"), status="failed", outcome="limit_stopped", session_id="sess-a", pid=GONE,
+                  limit_window="five_hour", limit_resets_at=timezone.now() + timedelta(hours=2))
+    first = []
+
+    def meanwhile(name):  # the last thing a press does before it takes the job's lock
+        real = getattr(jobs, name)
+
+        def act(*args, **kwargs):
+            if not first:
+                first.append(True)
+                jobs.advance(jobs.Job.objects.get(pk=job.pk))
+                assert run.revisions.filter(status="queued").update(status="running", started=timezone.now()) == 1
+            return real(*args, **kwargs)
+        monkeypatch.setattr(jobs, name, act)
+
+    meanwhile("resume_note" if press == "run" else "window_open")
+    if press == "run":
+        with pytest.raises(jobs.JobRefused, match="latest run: run [0-9]+ is"):
+            jobs.resume_run(job, run, by="s", now=True)
+    else:
+        jobs.resume_job(job, by="s")
+    assert run.revisions.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_limits_release_and_resume_now_in_the_same_second(project, instance, fake):  # noqa: F811
+    run = ended(instance, fake, "limit", limit_resets_at=timezone.now() + timedelta(hours=2))
+    held = queue_resume(run, by="s")
+    assert held.not_before is not None
+    said = at_once(lambda: usage_limit.release_window_waits(project),
+                   lambda: queue_resume(Run.objects.get(pk=run.pk), by="s", resume_now=True))
+    assert said[1] == held and [r.pk for r in run.revisions.all()] == [held.pk]
+    held.refresh_from_db()
+    assert held.not_before <= timezone.now()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("by", ["run", "wipe", "landing", "screen"])
+def test_nothing_goes_on_beside_what_holds_its_worktree(project, instance, fake, by):  # noqa: F811
+    run, now = stopped(instance, fake), timezone.now()
+    if by == "run":
+        other = Run.objects.create(project=project, kind="reviewer", instance=instance, issue_key="APP-7",
+                                   checkout_path=instance.worktree_path)
+        why = f"run {other.pk}"
+    elif by == "wipe":
+        InstanceOp.objects.create(instance=instance, action="wipe")
+        why = "a wipe of this worktree is under way"
+    elif by == "landing":
+        row = Landing.objects.create(project=project, instance=instance, issue_key="APP-7", status="running", started=now,
+                                     heartbeat_at=now, worktree_path=instance.worktree_path)
+        why = f"landing {row.pk}"
+    else:
+        Resolution.objects.create(project=project, instance=instance, issue_key="APP-7", status="resolving", by="hand",
+                                  worktree_path=instance.worktree_path, started_by="ada")
+        why = "on the merge screen"
+    with pytest.raises(RunRefused, match=why):
+        queue_resume(run, by="s")
+    assert not run.revisions.exists()
+
+
+# --- while the old process still ends ------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_continue_right_after_a_cancel_waits_for_the_old_process(project, instance, fake):  # noqa: F811
+    """A cancelled run holds its worktree until its process is gone: nothing goes on, wipes, lands or merges there."""
+    fake.mode("hang")
+    run = queue_executor(instance, by="s")
+    worker = in_the_background(run)
+    cancel_run(Run.objects.get(pk=run.pk), by="ada")
+    run.refresh_from_db()
+    if run.finished is None:  # its worker needs a beat to see it
+        with pytest.raises(RunRefused, match=f"run {run.pk} is still stopping: try again in a few seconds"):
+            queue_resume(run, by="s")
+        with pytest.raises(RunRefused, match=f"still stopping.*run {run.pk}"):
+            queue_executor(instance, by="s")
+        for refusal in (landing.refusal, merge_screen.refusal, instance_ops.wipe_refusal):
+            assert f"still stopping in this worktree (run {run.pk})" in refusal(instance), refusal
+    worker.join(30)
+    run.refresh_from_db()
+    assert run.finished is not None and not worker_proc._is_gone(os.getpid())
+    [process] = fake.started()
+    assert worker_proc._is_gone(process["pid"])
+    fake.mode("ok")
+    on = queue_resume(run, by="s")
+    run_setup(on.pk)
+    on.refresh_from_db()
+    assert (on.status, on.session_id, on.revises_id) == ("done", run.session_id, run.pk)
+
+
+@pytest.fixture
+def outlives():
+    """A process as a run's, living on without its worker; ``marker`` is what its command line carries."""
+    procs = []
+
+    def start(marker: str) -> subprocess.Popen:
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)", "--mcp-config", marker],
+                                start_new_session=True)
+        procs.append(proc)
+        until = time.monotonic() + 5
+        while time.monotonic() < until and not worker_proc.is_alive(proc.pid, "sleep"):
+            time.sleep(0.02)
+        return proc
+
+    yield start
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+@pytest.mark.django_db
+def test_a_lost_runs_process_that_lives_on_is_ended_before_the_conversation_goes_on(project, instance, fake, outlives):  # noqa: F811
+    run = ended(instance, fake, status="failed", error="lost: no heartbeat for 45 s (its Dagster run died?)")
+    process = outlives(liveness.run_marker(run))
+    Run.objects.filter(pk=run.pk).update(pid=process.pid)
+    on = queue_resume(Run.objects.get(pk=run.pk), by="s")
+    assert process.wait(timeout=10) is not None and on.revises_id == run.pk
+
+
+@pytest.mark.django_db
+def test_and_again_when_it_starts(project, instance, fake, outlives):  # noqa: F811
+    run = ended(instance, fake, status="failed", error="lost: no heartbeat for 45 s (its Dagster run died?)")
+    on = queue_resume(run, by="s")
+    process = outlives(liveness.run_marker(run))
+    Run.objects.filter(pk=run.pk).update(pid=process.pid)
+    run_setup(on.pk)
+    on.refresh_from_db()
+    assert process.poll() is not None and on.status == "done"
+
+
+@pytest.mark.django_db
+def test_one_that_cant_be_ended_holds_the_conversation(project, instance, fake, outlives, monkeypatch):  # noqa: F811
+    run = ended(instance, fake, status="failed", error="lost: no heartbeat for 45 s (its Dagster run died?)")
+    process = outlives(liveness.run_marker(run))
+    Run.objects.filter(pk=run.pk).update(pid=process.pid)
+    run.refresh_from_db()
+    monkeypatch.setattr(liveness, "kill", lambda run: False)
+    with pytest.raises(RunRefused, match=f"run {run.pk}'s process still runs"):
+        queue_resume(run, by="s")
+    before = len(fake.started())
+    on = Run.objects.create(project=project, kind="executor", instance=instance, checkout_path=instance.worktree_path,
+                            issue_key="APP-7", revises=run)
+    run_setup(on.pk)
+    on.refresh_from_db()
+    assert on.status == "failed" and f"run {run.pk}'s process still runs" in on.error
+    assert len(fake.started()) == before and process.poll() is None
+
+
+@pytest.mark.django_db
+def test_a_number_given_to_another_process_is_never_hit(project, instance, fake, outlives):  # noqa: F811
+    run = ended(instance, fake, status="failed", error="lost: no heartbeat for 45 s (its Dagster run died?)")
+    stranger = outlives("/elsewhere/mcp.json")
+    Run.objects.filter(pk=run.pk).update(pid=stranger.pid)
+    queue_resume(Run.objects.get(pk=run.pk), by="s")
+    assert stranger.poll() is None
+
+
+# --- a cancel meets an end ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_run_that_ended_first_isnt_cancelled_and_the_caller_is_told(project, instance, fake):  # noqa: F811
+    fake.mode("ok")
+    run = queue_executor(instance, by="s")
+    before = Run.objects.get(pk=run.pk)  # as the caller's page still shows it
+    run_setup(run.pk)
+    with pytest.raises(RunRefused, match=f"run {run.pk} is done"):
+        cancel_run(before, by="ada")
+    run.refresh_from_db()
+    assert (run.status, run.report) == ("done", "Done.") and len(finishes(run)) == 1
+
+
+@pytest.mark.django_db
+def test_a_cancel_between_the_processes_end_and_its_record_keeps_what_it_did(project, instance, fake, world):  # noqa: F811
+    """The cancel came first, so it holds; the report and the issues are the run's all the same, and it can go on."""
+    def cancelled_meanwhile(what):
+        def read(run):
+            if Run.objects.get(pk=run.pk).status == "running":
+                cancel_run(run, by="ada")
+            return what
+        return read
+
+    fake.mode("ok")
+    world.prs = cancelled_meanwhile([{"url": "https://github.com/o/r/pull/9", "slug": "o/r", "number": 9}])
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.error, run.report, [p["number"] for p in run.prs]) == ("cancelled", "cancelled by ada", "Done.", [9])
+    assert len(finishes(run)) == 1
+    assert queue_resume(run, by="s").revises_id == run.pk
+
+    world.keys = cancelled_meanwhile(["APP-12"])
+    planned = queue_assigner(project, by="s", request="Plan it.")
+    run_setup(planned.pk)
+    planned.refresh_from_db()
+    assert (planned.status, planned.issue_keys) == ("cancelled", ["APP-12"])
+    assert queue_resume(planned, by="s").revises_id == planned.pk
+
+
+@pytest.mark.django_db
+def test_a_slow_end_after_a_cancel_isnt_taken_for_a_dead_one(project, instance, fake, world):  # noqa: F811
+    """Reading GitHub can take minutes: the sweep must not finish the row under the end that still has its report."""
+    def slow(run):
+        cancel_run(run, by="ada")
+        Run.objects.filter(pk=run.pk).update(heartbeat_at=timezone.now() - timedelta(minutes=5))
+        setup_runs.worker_proc._BEAT.get()()  # its read beats while it waits
+        assert liveness.sweep(project).get("runs") is None
+        return []
+
+    fake.mode("ok")
+    world.prs = slow
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert (run.status, run.report) == ("cancelled", "Done.") and len(finishes(run)) == 1
+
+
+@pytest.mark.django_db
+def test_a_cancel_between_the_claim_and_the_process_starts_no_process(project, instance, fake, monkeypatch):  # noqa: F811
+    real = setup_runs.write_mcp_config
+
+    def cancelled_meanwhile(path, run, token):
+        real(path, run, token)
+        cancel_run(run, by="ada")
+
+    monkeypatch.setattr(setup_runs, "write_mcp_config", cancelled_meanwhile)
+    run = queue_executor(instance, by="s")
+    run_setup(run.pk)
+    run.refresh_from_db()
+    assert fake.started() == []
+    assert (run.status, run.error, run.pid) == ("cancelled", "cancelled by ada", None) and run.finished is not None
+    assert len(finishes(run)) == 1 and not (setup_runs.run_dir(run) / "mcp.json").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cancel_while_the_process_starts_finds_it(project, instance, fake, monkeypatch):  # noqa: F811
+    """It waits for the start, so it never answers "cancelled" about a run whose process nobody would end."""
+    fake.mode("hang")
+    real, seen, cancels = subprocess.Popen, {}, []
+    run = queue_executor(instance, by="s")
+
+    def cancel():
+        try:
+            cancel_run(Run.objects.get(pk=run.pk), by="ada")
+            seen["pid"] = Run.objects.get(pk=run.pk).pid
+        finally:
+            connection.close()
+
+    def popen(*args, **kwargs):
+        if not cancels and "start_new_session" in kwargs:
+            cancels.append(threading.Thread(target=cancel))
+            cancels[0].start()
+            time.sleep(0.5)
+            seen["before"] = Run.objects.get(pk=run.pk).status
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(worker_proc.subprocess, "Popen", popen)
+    run_setup(run.pk)
+    cancels[0].join(30)
+    run.refresh_from_db()
+    assert seen["before"] == "running" and seen["pid"] is not None
+    assert run.status == "cancelled" and worker_proc._is_gone(run.pid) and len(finishes(run)) == 1
+
+
+# --- two starts of one run --------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_starts_of_one_run_make_one_process(project, instance, fake):  # noqa: F811
+    fake.mode("ok")
+    run = queue_executor(instance, by="s")
+    answers = at_once(lambda: run_setup(run.pk), lambda: run_setup(run.pk))
+    assert sorted("skipped" in a for a in answers) == [False, True]
+    late = run_setup(run.pk)  # and one that comes when all is over
+    assert late == {"run": run.pk, "skipped": "not queued"}
+    run.refresh_from_db()
+    assert run.status == "done" and len(fake.started()) == 1 and len(finishes(run)) == 1
+
+
+# --- the rule is asked again at the start -------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("changed", ["retired", "limit", "gone"])
+def test_a_resume_that_waited_for_hours_is_asked_about_again_when_it_starts(  # noqa: F811
+        project, instance, fake, monkeypatch, changed, tmp_path):
+    run = ended(instance, fake, "limit", limit_resets_at=timezone.now() + timedelta(hours=2))
+    on = queue_resume(run, by="s")
+    if changed == "retired":
+        type(instance).objects.filter(pk=instance.pk).update(state="wiped")
+        why = "this instance was wiped"
+    elif changed == "limit":
+        Run.objects.filter(pk=run.pk).update(outcome="limit_stopped", activity={"context": 999, "window": 1000}, usage={"context": 999})
+        monkeypatch.setattr(setup_runs.run_limits, "tokens_for", lambda project, kind: 500)
+        why = "is at its context limit"
+    else:
+        projects = Path(os.environ["JSW_CLAUDE_PROJECTS_DIR"])
+        (projects / "-elsewhere").mkdir(parents=True)
+        why = "Claude Code has deleted the conversation"
+    before = len(fake.started())
+    run_setup(on.pk)
+    on.refresh_from_db()
+    assert on.status == "failed" and why in on.error, on.error
+    assert len(fake.started()) == before and len(finishes(on)) == 1

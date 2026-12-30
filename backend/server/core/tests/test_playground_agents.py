@@ -435,6 +435,7 @@ def test_a_message_with_pictures_goes_on_too_and_anyway_is_a_yes_or_a_no(playgro
 def test_a_conversions_continue_waits_too(playground, busy):  # noqa: F811
     run = Run.objects.create(project=playground.project, kind="convert", instance=playground, status="done", session_id="s9",
                              checkout_path=playground.worktree_path, finished=timezone.now())
+    cf.conversation(playground.worktree_path, "s9")
     with pytest.raises(RunRefused, match="a subagent is working"):
         queue_revision(run, by="s", note="Go on.")
     with pytest.raises(RunRefused, match="a subagent is working"):

@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from django.db import transaction
 from django.utils import timezone
 
-from . import instance_guard
+from . import instance_guard, liveness
 from .events import emit
 from .git_fetch import fetch_again
 from .landing import LIVE, _run, _said, conflict_sensitive, machine_conflict, submodule_paths
@@ -222,9 +222,9 @@ def refusal(instance: Instance) -> str:
     if not instance.branch or instance.state == "stale" or not os.path.isdir(instance.worktree_path):
         return "its worktree is gone"
     project = instance.project
-    busy = project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path).first()
+    busy = project.runs.filter(liveness.BUSY, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path).first()
     if busy is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk})"
     if project.landings.filter(worktree_path=instance.worktree_path, status__in=LIVE).exists():
         return "a landing of this issue holds the worktree"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():

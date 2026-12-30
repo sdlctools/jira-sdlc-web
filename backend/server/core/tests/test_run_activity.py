@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 
 from core import backlog, events, liveness, run_activity, setup_runs
 from core.models import Event, ModelPrice, Run, RunAsk
+from core.run_again import BACKGROUND
 from core.run_activity import Tail, limit_stop, quiet_min, tool_line
 from core.setup_runs import RESUME_NOTE, RunRefused, cancel_run, payload, queue_resume, queue_run, run_setup
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -271,7 +272,8 @@ def test_a_resume_after_the_reset_resumes_the_same_session_with_the_standard_not
     stopped = _stopped(project, monkeypatch)  # its reset (2026-11-28 20:10) has passed
     resumed = queue_resume(stopped, by="s")
     assert resumed.not_before is None and resumed.limit_resume and resumed.revises_id == stopped.pk
-    assert resumed.note == RESUME_NOTE.format(at=stopped.finished.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    at = stopped.finished.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    assert resumed.note == f"{RESUME_NOTE.format(at=at)} {BACKGROUND}"
     queued = Event.objects.get(type="setup_run.queued", subject_id=resumed.pk)
     assert queued.payload["resume"] is True and "not_before" not in queued.payload
     monkeypatch.setenv("FAKE_CLAUDE", "ok")
@@ -328,10 +330,10 @@ def test_only_a_limit_stop_is_resumed_and_the_api_says_why(project, fake, monkey
     done = queue_run(project, "survey", by="s")
     run_setup(done.pk)
     done.refresh_from_db()
-    with pytest.raises(RunRefused, match="didn't stop on the usage limit"):
+    with pytest.raises(RunRefused, match="finished its work: say what to change"):
         queue_resume(done, by="s")
     r = staff.post(f"/api/v1/projects/app/runs/{done.pk}/resume/", {}, format="json")
-    assert r.status_code == 400 and "usage limit" in r.json()["error"]
+    assert r.status_code == 400 and "finished its work" in r.json()["error"]
     assert APIClient().post(f"/api/v1/projects/app/runs/{done.pk}/resume/", {}, format="json").status_code in (401, 403)
     stopped = _stopped(project, monkeypatch)
     r = staff.post(f"/api/v1/projects/app/runs/{stopped.pk}/resume/", {}, format="json")

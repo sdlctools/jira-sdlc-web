@@ -184,7 +184,7 @@ def refusal(instance: Instance, action: str) -> str:
 
 
 def wipe_refusal(instance: Instance) -> str:
-    from .setup_runs import HOLDS_WORKTREE, JOB_KINDS, LIVE
+    from .setup_runs import HOLDS_WORKTREE, JOB_KINDS
 
     if instance.retired:
         return instance.retired_refusal
@@ -209,10 +209,10 @@ def wipe_refusal(instance: Instance) -> str:
         return "its worktree is gone"
     if os.path.realpath(instance.worktree_path) == os.path.realpath(instance.project.repo_path):
         return "this is the main checkout"
-    busy = instance.project.runs.filter(status__in=LIVE, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
+    busy = instance.project.runs.filter(liveness.BUSY, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk})"
     from .merge_screen import open_session_refusal
 
     return open_session_refusal(instance)  # a merge open on the merge screen (JSW-34)

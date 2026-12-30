@@ -208,7 +208,7 @@ def test_a_qa_run_stopped_on_the_usage_limit_resumes_in_its_session_and_writes_w
     run.refresh_from_db()
     resume = queue_resume(run, by="s")
     assert (resume.kind, resume.revises_id, resume.limit_resume, resume.model) == ("qa", run.pk, True, "sonnet")
-    assert prompt(resume).startswith(RESUME_PROMPT.format(note=resume.note)[:40])
+    assert prompt(resume).startswith(RESUME_PROMPT.format(note=resume.note, once="")[:40])
     assert qa.evidence_dir(resume) == qa.evidence_dir(run)
     resume = _qa_ends(resume, monkeypatch, "QA PASSED 2/2")
     assert resume.outcome == "qa_passed" and (qa.evidence_dir(run) / "report.md").is_file()

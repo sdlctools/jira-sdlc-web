@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from core import liveness, run_subagents
 from core.models import Job, Run
-from core.run_again import LOST_NOTE, NAMED_MAX, REQUEST_DO, again, subagents_request
+from core.run_again import BACKGROUND, LOST_NOTE, NAMED_MAX, REQUEST_DO, again, subagents_request
 from core.setup_runs import NOTE_MAX, RESUME_NOTE, queue_resume, run_dir
 from core.tests import claude_files as cf
 from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
@@ -36,6 +36,8 @@ def _run(row, start=60, *, session="s1", minutes=30, status="done", **more) -> R
     stream = run_dir(run) / "stream.jsonl"
     stream.parent.mkdir(parents=True, exist_ok=True)
     stream.write_text('{"type":"assistant","message":{"content":[]}}\n')
+    if session:
+        cf.conversation(row.worktree_path, session)
     return Run.objects.get(pk=run.pk)
 
 
@@ -157,7 +159,7 @@ def test_a_resume_after_the_limit_names_each_that_stopped_on_it(playground):  # 
     _agent(playground, "a3", _at(46).says("API Error: 529 Overloaded", isApiErrorMessage=True), description="Reader 3")
     resumed = queue_resume(run, by="s")
     assert resumed.note == "\n".join([
-        RESUME_NOTE.format(at=_stopped_at(run)), "",
+        f"{RESUME_NOTE.format(at=_stopped_at(run))} {BACKGROUND}", "",
         "2 of your subagents stopped on the usage limit and haven't finished since:",
         '- "From an earlier turn", agent id a0',
         '- "Reader 1: the backend", agent id a1', "", REQUEST_DO])
@@ -167,7 +169,7 @@ def test_a_resume_after_the_limit_names_each_that_stopped_on_it(playground):  # 
 def test_with_none_stopped_the_resumes_note_is_as_it_was(playground):  # noqa: F811
     run = _run(playground, status="failed", outcome="limit_stopped")
     _agent(playground, "a1", _at(58).says("Done."))
-    assert queue_resume(run, by="s").note == RESUME_NOTE.format(at=_stopped_at(run))
+    assert queue_resume(run, by="s").note == f"{RESUME_NOTE.format(at=_stopped_at(run))} {BACKGROUND}"
 
 
 def test_a_nested_one_whose_starter_stopped_too_is_its_starters_to_resume(playground):  # noqa: F811
@@ -202,8 +204,8 @@ def test_a_lost_run_names_those_cut_off_with_it_never_those_a_stop_had_cut_off(p
     _agent(playground, "a0", _at(198), description="The person stopped its run", finished=False)
     _agent(playground, "a1", _at(48), description="Cut off", finished=False)
     _agent(playground, "a2", _at(47).limit(), description="On the limit")
-    then = again(lost, NOW, session=True)
-    assert then.lost_resume and then.note.startswith(LOST_NOTE.format(at=_stopped_at(lost)) + "\n\n2 of your subagents stopped before")
+    then = again(lost, NOW)
+    assert then.lost_resume and then.note.startswith(f"{LOST_NOTE.format(at=_stopped_at(lost))} {BACKGROUND}\n\n2 of your subagents stopped before")
     assert [line for line in then.note.splitlines() if line.startswith("- ")] == [
         '- "Cut off", agent id a1', '- "On the limit", agent id a2']
 
@@ -212,7 +214,7 @@ def test_a_jobs_resume_is_told_the_same(playground):  # noqa: F811
     job = Job.objects.create(project=playground.project)
     run = _run(playground, kind="agent", job=job, instance=None, status="failed", outcome="limit_stopped")
     _agent(playground, "a1", _at(58).limit(), description="Reader 1")
-    assert '- "Reader 1", agent id a1' in again(run, NOW, session=True).note
+    assert '- "Reader 1", agent id a1' in again(run, NOW).note
 
 
 # --- the one press -----------------------------------------------------------------------------------------------------

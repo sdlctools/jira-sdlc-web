@@ -528,7 +528,7 @@ def test_ask_for_changes_resumes_the_same_session_with_the_note(project, fake_cl
     assert argv[argv.index("--resume") + 1] == first.session_id and "--session-id" not in argv
     assert called["stdin"] == f"{at_start(revision)}\n\n" + STACK_REVISION_PROMPT.format(note="Hard-link media/ too.", ending=REVISION_ENDING["survey"])
     assert "Hard-link media/ too." in called["stdin"] and "Never push" in called["stdin"]
-    with pytest.raises(RunRefused, match="only the latest"):
+    with pytest.raises(RunRefused, match=f"run {revision.pk} came after run {first.pk}: go on from that one"):
         queue_revision(first, by="s", note="the old one")  # the revision is the step's latest now
     assert setup_runs.payload(revision)["revises"] == first.pk and setup_runs.payload(revision)["revisable"]
 
@@ -543,7 +543,7 @@ def test_a_run_that_didnt_end_or_has_no_session_cant_be_revised(project, fake_cl
     assert APIClient().post(f"/api/v1/projects/app/setup/runs/{queued.pk}/revise/", {"note": "x"},
                             format="json").status_code in (401, 403)
     refused = staff.post(f"/api/v1/projects/app/setup/runs/{queued.pk}/revise/", {"note": "x"}, format="json")
-    assert refused.status_code == 400 and "only a run that ended with a session" in refused.json()["error"]
+    assert refused.status_code == 400 and "ended before it had a conversation" in refused.json()["error"]
     done = queue_run(project, "stack", by="s")
     run_setup(done.pk)
     made = staff.post(f"/api/v1/projects/app/setup/runs/{done.pk}/revise/", {"note": "Add SHARED_PORTS."}, format="json")

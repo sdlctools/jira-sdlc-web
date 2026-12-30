@@ -1,0 +1,358 @@
+"""Can a run's conversation go on, from which run, and how (``core.go_on``, JSW-177): the rule's table, each refusal in its words,
+and what the session of a run that stopped is told. What happens when two act at once is ``test_two_of_anything.py``."""
+
+import json
+import os
+from datetime import timedelta
+from datetime import timezone as dt_timezone
+from pathlib import Path
+
+import pytest
+from django.utils import timezone
+
+from core import go_on, playground_chat, setup_runs
+from core.convert import queue_convert
+from core.models import Event, Instance, Job, Run, WindowWord
+from core.run_again import BACKGROUND, REQUEST_DO, SAID
+from core.setup_runs import RunRefused, cancel_run, prompt, queue_assigner, queue_executor, queue_resume, queue_revision, queue_run, run_setup
+from core.tests import claude_files as cf
+from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
+from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
+from core.tests.test_run_subagents import _agent, _at
+from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch, synced, fake_claude):  # noqa: F811
+    monkeypatch.setattr(setup_runs, "reviewed_heads", lambda run: {})
+
+
+def ran(run: Run, **how) -> Run:
+    """``run``, its process gone after it said something; ``how`` it ended."""
+    run_setup(run.pk)
+    if how:
+        Run.objects.filter(pk=run.pk).update(**how)
+    return Run.objects.get(pk=run.pk)
+
+
+CANCELLED = {"status": "cancelled", "error": "cancelled by ada"}
+LIMIT = {"status": "failed", "outcome": "limit_stopped", "limit_window": "five_hour"}
+
+
+def shown(run: Run) -> dict:
+    return setup_runs.payload(Run.objects.get(pk=run.pk))["go_on"]
+
+
+def at(run: Run) -> str:
+    return run.finished.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+# --- from where, and how ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("how", "word", "revisable", "resumable"), [
+    ({}, "changes", True, False),
+    (CANCELLED, "continue", True, False),
+    ({"status": "failed", "error": "exit 3: boom"}, "continue", True, False),
+    ({"status": "failed", "error": "lost: no heartbeat for 45 s (its Dagster run died?)"}, "continue", True, False),
+    (LIMIT, "resume", True, True),
+])
+def test_how_a_run_goes_on_is_how_it_ended(project, instance, how, word, revisable, resumable):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **how)
+    body = setup_runs.payload(run)
+    assert body["go_on"] == {"from": run.pk, "how": word, "refused": ""}
+    assert (body["revisable"], body["resumable"]) == (revisable, resumable)
+
+
+@pytest.mark.django_db
+def test_a_run_under_way_has_nothing_to_go_on_with_yet(project, instance):  # noqa: F811
+    run = queue_executor(instance, by="s")
+    body = setup_runs.payload(run)
+    assert (body["go_on"], body["revisable"], body["resumable"]) == (None, False, False)
+    with pytest.raises(RunRefused, match=f"run {run.pk} is queued: nothing has stopped yet"):
+        queue_resume(run, by="s")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("ended", ["cancelled while queued", "its start failed", "refused after its claim", "stopped before the first message"])
+@pytest.mark.parametrize("first", [{}, CANCELLED, LIMIT])
+def test_a_continuation_that_never_had_a_conversation_is_passed_over(project, instance, staff, first, ended, monkeypatch):  # noqa: F811
+    """Backlog 1118: it locked the conversation. Its answer and that of the run before it are one."""
+    before = ran(queue_executor(instance, by="s"), **first)
+    after = queue_revision(before, by="s", note="Rename the flag.")
+    if ended == "cancelled while queued":
+        cancel_run(after, by="ada")
+    elif ended == "its start failed":
+        Run.objects.filter(pk=after.pk).update(status="failed", finished=timezone.now(), error="Dagster couldn't start it")
+    elif ended == "refused after its claim":
+        with monkeypatch.context() as patch:
+            patch.setattr(go_on, "at_start", lambda run: "not now")
+            run_setup(after.pk)
+    else:
+        folder = setup_runs.run_dir(after)
+        folder.mkdir(parents=True)
+        (folder / "stream.jsonl").write_text(json.dumps({"type": "system", "subtype": "init"}) + "\n")
+        Run.objects.filter(pk=after.pk).update(session_id=before.session_id, finished=timezone.now(), pid=4_194_304, **CANCELLED)
+    how = "resume" if first is LIMIT else "continue"
+    assert shown(after) == shown(before) == {"from": before.pk, "how": how, "refused": ""}
+    if first == {}:  # what was asked never reached it: so it is asked, not carried on
+        with pytest.raises(RunRefused, match="what was asked after it never started: say it again in the message"):
+            queue_resume(Run.objects.get(pk=after.pk), by="s")
+    r = staff.post(f"/api/v1/projects/app/runs/{after.pk}/resume/", {"note": "Rename the flag."}, format="json")
+    assert r.status_code == 201 and r.json()["revises"] == before.pk, r.json()
+    again = ran(Run.objects.get(pk=r.json()["id"]))
+    assert (again.status, again.session_id) == ("done", before.session_id)
+
+
+@pytest.mark.django_db
+def test_with_no_conversation_anywhere_it_is_started_again(project, instance):  # noqa: F811
+    run = queue_executor(instance, by="s")
+    cancel_run(run, by="s")
+    assert shown(run) == {"from": None, "how": "start", "refused": ""}
+    assert not setup_runs.payload(Run.objects.get(pk=run.pk))["revisable"]
+    for act in (lambda: queue_resume(run, by="s"), lambda: queue_revision(run, by="s", note="x")):
+        with pytest.raises(RunRefused, match=f"run {run.pk} is cancelled|ended before it had a conversation.*start it again"):
+            run.refresh_from_db()
+            act()
+
+
+@pytest.mark.django_db
+def test_a_plan_goes_on_after_another_was_planned(project):  # noqa: F811
+    """A project plans many requests: each plan is a line of its own, never the project's last one alone."""
+    first = ran(queue_assigner(project, by="s", request="Plan A."), **LIMIT)
+    second = ran(queue_assigner(project, by="s", request="Plan B."), **CANCELLED)
+    assert shown(first) == {"from": first.pk, "how": "resume", "refused": ""}
+    assert shown(second) == {"from": second.pk, "how": "continue", "refused": ""}
+    resumed = queue_resume(first, by="s")
+    assert resumed.revises_id == first.pk
+    ran(resumed)
+    assert shown(first)["refused"] == f"run {resumed.pk} came after run {first.pk}: go on from that one"
+    assert queue_resume(second, by="s").revises_id == second.pk
+
+
+@pytest.mark.django_db
+def test_each_kind_goes_on_in_a_line_of_its_own(project, instance, playground):  # noqa: F811
+    built = ran(queue_executor(instance, by="s"), **CANCELLED)
+    reviewed = ran(queue_executor(instance, by="s", kind="reviewer"), **CANCELLED)
+    survey, stack = (ran(queue_run(project, kind, by="s"), **CANCELLED) for kind in ("survey", "stack"))
+    old, new = (ran(playground_chat.say(playground, "Go.", by="s", fresh=True), **LIMIT) for _ in range(2))
+    for run in (built, reviewed, survey, stack, old, new):
+        assert shown(run)["from"] == run.pk and shown(run)["refused"] == "", run.kind
+
+
+@pytest.mark.django_db
+def test_an_instances_copy_without_the_streams_shows_the_same_ways_on(project, instance):  # noqa: F811
+    """The rule reads the disk; where there is nothing to read, it doesn't refuse for that."""
+    run = ran(queue_executor(instance, by="s"), **CANCELLED)
+    (setup_runs.run_dir(run) / "stream.jsonl").unlink()
+    assert shown(run) == {"from": run.pk, "how": "continue", "refused": ""}
+    never = queue_executor(instance, by="s")
+    cancel_run(never, by="s")
+    assert shown(never)["from"] == run.pk
+
+
+# --- refused, and why ----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_retired_instance_and_a_closed_reply(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **CANCELLED)
+    Run.objects.filter(pk=run.pk).update(reply_closed="backlog request 4 stopped waiting for this reply (s)")
+    assert shown(run)["refused"] == "backlog request 4 stopped waiting for this reply (s)"
+    Instance.objects.filter(pk=instance.pk).update(state="wiped")
+    assert shown(run)["refused"] == "this instance was wiped: it is kept read-only"
+    with pytest.raises(RunRefused, match="this instance was wiped"):
+        queue_resume(Run.objects.get(pk=run.pk), by="s")
+
+
+@pytest.mark.django_db
+def test_a_newer_run_is_named(project, instance):  # noqa: F811
+    first = ran(queue_executor(instance, by="s"), **CANCELLED)
+    second = queue_executor(instance, by="s")  # started fresh
+    assert shown(first)["refused"] == f"run {second.pk} goes on here already: it is queued"
+    ran(second)
+    assert shown(first) == {"from": second.pk, "how": "changes",
+                            "refused": f"run {second.pk} came after run {first.pk}: go on from that one"}
+
+
+@pytest.mark.django_db
+def test_a_run_still_stopping(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), status="cancelled", error="cancelled by ada", finished=None,
+              heartbeat_at=timezone.now())
+    assert shown(run)["refused"] == f"run {run.pk} is still stopping: try again in a few seconds"
+
+
+@pytest.mark.django_db
+def test_a_jobs_run_a_version_2_jobs_agent_and_a_handover(project):  # noqa: F811
+    job = Job.objects.create(project=project, skill="x")
+    run = Run.objects.create(project=project, kind="agent", job=job, session_id="s", pid=4_194_304, finished=timezone.now(), **LIMIT)
+    body = setup_runs.payload(run)
+    assert body["go_on"] == {"from": run.pk, "how": "resume",
+                             "refused": f"run {run.pk} is job {job.pk}'s, which goes on as one: its page has Retry and Resume"}
+    assert (body["revisable"], body["resumable"]) == (False, True)
+    late = Run.objects.create(project=project, kind="handover", session_id="s", status="failed", finished=timezone.now())
+    assert shown(late) == {"from": None, "how": "start", "refused": "a handover run reads a lead's conversation once: ask for "
+                                                                   "another one in Settings, Lead"}
+    # A version 2 job's agent: test_job_runs.py test_a_jobs_run_is_the_jobs.
+
+
+@pytest.mark.django_db
+def test_a_chats_turn_names_its_chat_and_a_converted_playground_says_so(project, playground):  # noqa: F811
+    turn = ran(playground_chat.say(playground, "Go.", by="s"), **CANCELLED)
+    assert shown(turn)["refused"] == (f"run {turn.pk} is a playground's chat turn: send the next message in its chat "
+                                      f"(jsw playground say {playground.pk})")
+    stopped = ran(playground_chat.say(playground, "Go on.", by="s"), **LIMIT)
+    assert shown(stopped) == {"from": stopped.pk, "how": "resume", "refused": ""}
+    convert = ran(queue_convert(playground, by="s"), **CANCELLED)
+    assert shown(convert) == {"from": convert.pk, "how": "continue", "refused": ""}
+    Instance.objects.filter(pk=playground.pk).update(kind="issue", issue_key="APP-9")
+    assert shown(convert)["refused"] == "this worktree was converted to APP-9 already"
+    assert "this playground was converted to an issue" in shown(stopped)["refused"]
+
+
+@pytest.mark.django_db
+def test_at_its_context_limit(project, instance, monkeypatch):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), usage={"context": 950}, activity={"context": 950, "window": 9000}, **CANCELLED)
+    monkeypatch.setattr("core.run_limits.tokens_for", lambda project, kind: 900)
+    said = shown(run)["refused"]
+    assert said == (f"the conversation of run {run.pk} is at its context limit (950 of 900 tokens): start a fresh run, with its "
+                    "report as the note, or raise the limit (Setup, Run limits)")
+    monkeypatch.setattr("core.run_limits.tokens_for", lambda project, kind: 960)  # little is left: the asker may go on
+    assert shown(run)["refused"] == ""
+    with pytest.raises(RunRefused, match="another round has room for 10: start a fresh run.*or go on anyway"):
+        queue_resume(run, by="s")
+    assert queue_resume(run, by="s", little_room=True).revises_id == run.pk
+
+
+@pytest.mark.django_db
+def test_a_conversation_claude_code_deleted(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **CANCELLED)
+    assert shown(run)["refused"] == ""  # no folder of conversations to read: nothing says that it was deleted
+    cf.conversation(instance.worktree_path, "another")
+    assert shown(run)["refused"] == f"Claude Code has deleted the conversation of run {run.pk} from the disk: start again"
+    cf.conversation("/somewhere/else", run.session_id)  # kept under another folder's name: still there
+    assert shown(run)["refused"] == ""
+    projects = Path(os.environ["JSW_CLAUDE_PROJECTS_DIR"])
+    for path in projects.rglob(f"{run.session_id}.jsonl"):
+        path.unlink()
+    projects.chmod(0)
+    try:
+        if not os.access(projects, os.R_OK):  # not as root
+            assert shown(run)["refused"] == ""
+    finally:
+        projects.chmod(0o755)
+
+
+# --- Continue ------------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_cancelled_run_goes_on_in_the_same_session_worktree_and_branch(project, instance, fake_claude, staff):  # noqa: F811
+    run = ran(queue_executor(instance, by="s", note="Keep the old API."), **CANCELLED)
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", {}, format="json")
+    assert r.status_code == 201, r.json()
+    on = ran(Run.objects.get(pk=r.json()["id"]))
+    called = json.loads(fake_claude.read_text())
+    assert called["argv"][called["argv"].index("--resume") + 1] == run.session_id == on.session_id
+    assert called["cwd"] == instance.worktree_path and on.instance_id == instance.pk
+    assert (on.revises_id, on.note, on.limit_resume, on.not_before, on.status) == (run.pk, "", False, None, "done")
+    text = prompt(on)
+    assert f"Your run was stopped at {at(run)}: ada cancelled it. Continue where you stopped. {BACKGROUND}\n\nCarry on with what" in text
+    assert SAID not in text and "asks for changes" not in text
+
+
+@pytest.mark.django_db
+def test_its_message_comes_after_the_truth_about_the_stop(project, instance, staff):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **CANCELLED)
+    on = queue_resume(run, by="s", note="  The port is 5432 now. ")
+    assert on.note == "The port is 5432 now."
+    said, _, rest = prompt(on).partition(f"{SAID}\n\nThe port is 5432 now.\n\n")
+    assert "ada cancelled it" in said and rest.startswith("Carry on with what this session was asked to do")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("how", "words"), [
+    ({"status": "failed", "error": "exit 3: boom"}, "before its work was done: exit 3: boom. Continue"),
+    ({"status": "failed", "error": ""}, "before its work was done: no reason was recorded. Continue"),
+    ({"status": "failed", "error": "lost: no heartbeat for 45 s (its Dagster run died?)"}, "stopped when the app lost it"),
+    ({"status": "cancelled", "error": ""}, "someone cancelled it"),
+    ({"status": "failed", "outcome": "context_limit", "context_stop": {"limit": 5}}, "at its context limit, which was raised since"),
+])
+def test_what_the_session_is_told_is_how_it_stopped(project, instance, how, words):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **how)
+    assert words in prompt(queue_resume(run, by="s"))
+
+
+@pytest.mark.django_db
+def test_the_subagents_cut_off_with_a_cancelled_run_are_named(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), started=timezone.now() - timedelta(minutes=60), **CANCELLED)
+    cf.conversation(instance.worktree_path, run.session_id)
+    _agent(instance, "a1", _at(50), description="Read the parser", session=run.session_id, finished=False)
+    _agent(instance, "a2", _at(50).says("Done."), description="Read the tests", session=run.session_id)
+    text = prompt(queue_resume(run, by="s"))
+    assert '1 of your subagents stopped before the work was done' in text and '- "Read the parser", agent id a1' in text
+    assert "a2" not in text and REQUEST_DO in text
+
+
+@pytest.mark.django_db
+def test_a_planner_and_a_conversion_are_told_never_to_start_from_the_top(project, playground):  # noqa: F811
+    for how in (CANCELLED, LIMIT):
+        planned = ran(queue_assigner(project, by="s", request="Plan it."), **how)
+        on = queue_resume(planned, by="s")
+        assert "Never start again from the top" in prompt(on)
+        cancel_run(on, by="s")
+        converted = ran(queue_convert(playground, by="s"), **how)
+        on = queue_resume(converted, by="s")
+        assert "never start it again from the top: that would make a second issue" in prompt(on)
+        cancel_run(on, by="s")
+
+
+@pytest.mark.django_db
+def test_resume_now_is_for_the_limit_alone(project, instance, staff):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **CANCELLED)
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", {"now": True}, format="json")
+    assert r.status_code == 400 and "didn't stop on the usage limit" in r.json()["error"]
+    assert not WindowWord.objects.exists() and not Run.objects.filter(revises=run).exists()
+    assert not Event.objects.filter(type="limit.window_open").exists()
+    for body in ({"note": 5}, {"anyway": "yes"}, {"little_room": 1}, {"now": "x"}):
+        assert staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", body, format="json").status_code == 400, body
+
+
+@pytest.mark.django_db
+def test_a_limits_resume_takes_a_message_and_a_queued_one_doesnt(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), limit_resets_at=timezone.now() + timedelta(hours=2), **LIMIT)
+    held = queue_resume(run, by="s", note="Skip the docs.")
+    assert held.note.endswith(f"{SAID}\n\nSkip the docs.") and held.note.startswith("You stopped on the usage limit")
+    with pytest.raises(RunRefused, match=f"run {run.pk}'s resume \\(run {held.pk}\\) is already queued for the reset: Resume now"):
+        queue_resume(run, by="s")
+    with pytest.raises(RunRefused, match="takes no message"):
+        queue_resume(run, by="s", resume_now=True, note="And hurry.")
+    assert queue_resume(held, by="s", resume_now=True) == held  # asked of the waiting one itself: the same
+    assert WindowWord.objects.get().run_id == run.pk
+
+
+@pytest.mark.django_db
+def test_a_word_about_the_window_isnt_recorded_when_nothing_was_queued(project, instance):  # noqa: F811
+    run = ran(queue_executor(instance, by="s"), **LIMIT)
+    Run.objects.create(project=project, kind="reviewer", instance=instance, checkout_path=instance.worktree_path)
+    with pytest.raises(RunRefused, match="run is queued for this worktree"):
+        queue_resume(run, by="s", resume_now=True)
+    assert not WindowWord.objects.exists()
+
+
+@pytest.mark.django_db
+def test_a_review_that_stopped_goes_on_without_asking_for_qa_again(project, instance, monkeypatch):  # noqa: F811
+    run = ran(queue_executor(instance, by="s", kind="reviewer"), **CANCELLED)
+    monkeypatch.setattr("core.qa.review_refusal", lambda instance: "QA is required")
+    assert queue_resume(run, by="s").revises_id == run.pk
+
+
+@pytest.mark.django_db
+def test_a_resolver_that_was_stopped_and_goes_on_is_still_one(project, instance):  # noqa: F811
+    from core.resolutions import MODE_LINE, is_resolver
+
+    run = ran(queue_executor(instance, by="s", note=f"{MODE_LINE}\nThe app paused APP-7."), **CANCELLED)
+    on = queue_resume(run, by="s", note="Take theirs.")
+    assert is_resolver(on)
+    assert not is_resolver(queue_revision(ran(on), by="s", note="Now rename it."))  # it finished: what is asked now is new

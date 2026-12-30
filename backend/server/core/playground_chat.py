@@ -72,7 +72,7 @@ from datetime import timezone as dt_timezone
 from django.urls import reverse
 from django.utils import timezone
 
-from . import context_limit, files, go_on, instance_guard, profiles, run_limits, run_subagents
+from . import context_limit, files, go_on, instance_guard, liveness, profiles, run_limits, run_subagents
 from .models import Instance, Run, RunAsk, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
@@ -167,21 +167,21 @@ def refusal(instance: Instance) -> str:
 
     if not made(instance) or not os.path.isdir(instance.worktree_path):
         return "its worktree isn't made yet" if not made(instance) else "its worktree is gone"
-    from .setup_runs import LIVE
-
-    if (live := turns(instance).filter(status__in=LIVE).last()) is not None:
+    if (live := turns(instance).filter(liveness.BUSY).last()) is not None:
+        if live.status == "cancelled":
+            return f"turn {live.pk} is {liveness.STOPPING}: send it again in a few seconds"
         return f"turn {live.pk} is {live.status}: wait for its reply, or stop it"
     if (busy := holder(instance)) is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk}): wait for it to end"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk}): wait for it to end"
     return ""
 
 
 def holder(instance: Instance) -> Run | None:
     """Another live run holding the playground's worktree, beside which no turn is queued (``setup_runs.queue_run``'s
     busy check): a Convert to issue (JSW-123). None when there is none."""
-    from .setup_runs import HOLDS_WORKTREE, LIVE
+    from .setup_runs import HOLDS_WORKTREE
 
-    return (instance.project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path)
+    return (instance.project.runs.filter(liveness.BUSY, kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path)
             .exclude(kind="playground").order_by("created", "pk").last())
 
 

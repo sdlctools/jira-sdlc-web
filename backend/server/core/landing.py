@@ -353,10 +353,10 @@ def refusal(instance: Instance) -> str:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
         return "its worktree is gone"
-    busy = instance.project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE,
+    busy = instance.project.runs.filter(liveness.BUSY, kind__in=HOLDS_WORKTREE,
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
     from .resolutions import latest as latest_resolution

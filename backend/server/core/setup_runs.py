@@ -120,6 +120,7 @@ import os
 import re
 import sys
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -128,8 +129,8 @@ from django.db import InterfaceError, OperationalError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import (agents, asks, context_limit, files, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity,
-               run_costs, run_limits, run_subagents, run_watch, stack_branches, statuscheck, tool_rules, transcript, usage_limit,
+from . import (agents, asks, context_limit, files, go_on, instance_guard, instances, job_runs, jobs, liveness, profiles, run_activity,
+               run_again, run_costs, run_limits, run_subagents, run_watch, stack_branches, statuscheck, tool_rules, transcript, usage_limit,
                worker_proc)
 from .events import emit
 from .run_again import resume_note
@@ -217,15 +218,19 @@ ASSIGNER_ROLE = "assigner"
 # The marks a run whose final message is its output ends with (JSW-128, contract: run-marks): a handover's brief, a
 # job's run's output. report_rank reads them, so a reply to a later notice never replaces that output.
 RUN_MARKS = {"handover": "END OF HANDOVER BRIEF", "job": "END OF JOB OUTPUT", context_limit.REACHED: context_limit.MARK}
-REVISABLE = ("done", "failed")
 # A resume after the usage limit's reset (JSW-47): the note it is queued with, and the prompt that frames it.
 # ``run_again.resume_note`` names its subagents that stopped with it after this line.
 RESUME_NOTE = "You stopped on the usage limit at {at}; continue where you stopped."
+# Any run that carries on one that stopped short: after the limit, or Continue (``run_again.continue_note``).
 RESUME_PROMPT = """{note}
 
 Carry on with what this session was asked to do, in the same place (the same checkout or worktree and branch), and end
-as it asks you to end. Ask (AskUserQuestion) if something is unclear.
+as it asks you to end.{once} Ask (AskUserQuestion) if something is unclear.
 """
+# What a second time from the top would make twice.
+ONCE = {"assigner": " Never start again from the top: look first at which issues, branches and worktrees you made already, and "
+                    "make only what is missing.",
+        "convert": " Carry on the same conversion, never start it again from the top: that would make a second issue."}
 REVISION_PROMPT = """The human read what you did in this session and asks for changes:
 
 {note}
@@ -386,8 +391,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
         raise RunRefused(f"QA: no browser on {qa.station_name()}: this station doesn't run QA (Settings → QA)")
     # QA required (JSW-51): a review waits for QA on the code it would review. A resolution's review and a resume carry
-    # on what was already let through. (No landing queues a reviewer since JSW-87: the lander lands, JSW-88.)
-    if kind == "reviewer" and resolution is None and not limit_resume:
+    # on what was already let through, one that stopped short too. (No landing queues a reviewer since JSW-87: the lander lands, JSW-88.)
+    if kind == "reviewer" and resolution is None and not carries_on(revises):
         if reason := qa.review_refusal(instance):
             raise RunRefused(reason)
         if revises is None and (line := qa.report_line(instance)):
@@ -395,12 +400,13 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     with transaction.atomic():
         Project.objects.select_for_update().filter(pk=project.pk).first()
         liveness.expire(project.runs.all())
-        live = project.runs.filter(status__in=LIVE)
+        live = project.runs.filter(liveness.BUSY)
         busy = (live.filter(kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path) if in_worktree
                 else live.filter(kind__in=MAIN_CHECKOUT_KINDS)).first()
         if busy is not None:
             where = "this worktree" if in_worktree else "this project"
-            raise RunRefused(f"a {busy.get_kind_display()} run is {busy.status} for {where} (run {busy.pk})")
+            soon = ": try again in a few seconds" if busy.status == "cancelled" else ""
+            raise RunRefused(f"a {busy.get_kind_display()} run is {liveness.standing(busy)} for {where} (run {busy.pk}){soon}")
         if in_worktree and instance.ops.filter(action="wipe", status__in=LIVE).exists():
             raise RunRefused("a wipe of this worktree is under way")
         if in_worktree:  # the merge screen's session holds the worktree mid-merge (JSW-34)
@@ -413,18 +419,18 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
 
             if reason := paused(instance, review_of=resolution):
                 raise RunRefused(reason)
-        if revises is not None:
-            if kind == PLAYGROUND:  # the last turn of its chat whose session claude made (JSW-124, backlog 930)
-                from .playground_chat import chat_of, resumable_turn
+        if revises is not None:  # under the project's lock: a Stop that just closed it, or another press, wins
+            now = go_on.conversation(revises)
+            if now.refused or now.run is None or now.run.pk != revises.pk:
+                raise RunRefused(now.refused or f"run {revises.pk} has no conversation to go on with")
+            if liveness.process_alive(now.run):
+                raise RunRefused(f"run {revises.pk}'s process still runs: try again in a few seconds")
+            if in_worktree:
+                from .landing import live_landing
 
-                latest = resumable_turn(instance, chat_of(revises))
-            else:
-                latest = project.runs.filter(kind=kind, checkout_path=revises.checkout_path).order_by("-created").first()
-            if latest is None or latest.pk != revises.pk:
-                raise RunRefused("only the last turn of a chat can be resumed" if kind == PLAYGROUND else
-                                 f"only the latest {revises.get_kind_display()} run can be revised")
-            if latest.reply_closed:  # under the project's lock: a Stop that just closed it wins (JSW-35)
-                raise RunRefused(latest.reply_closed)
+                if (landing := live_landing(project, instance.worktree_path)) is not None:
+                    raise RunRefused(f"a landing of {landing.issue_key} is {landing.status} in this worktree (landing "
+                                     f"{landing.pk}): wait for it to end")
         key = instance.issue_key if in_worktree else ""
         owner = _owner(revises, agent)
         run = Run.objects.create(
@@ -438,10 +444,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         if images:
             run.files.set([files.keep(image, caption=note) for image in images])
         if resolution is not None and revises is not None:  # the resume carries the resolution on (JSW-47)
-            from .models import Resolution
-
-            Resolution.objects.filter(pk=resolution.pk, resolver_run=revises).update(resolver_run=run)
-            Resolution.objects.filter(pk=resolution.pk, review_run=revises).update(review_run=run)
+            type(resolution).objects.filter(pk=resolution.pk).update(
+                **{"resolver_run" if kind == "executor" else "review_run": run})
         emit(event(run, "queued"), run, {"kind": kind, "by": by, "revises": revises.pk if revises else None,
                                          "key": run.issue_key, "profile": chosen.name if chosen else None,
                                          "team": team or None,
@@ -453,6 +457,11 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                                          **({"resume": True} if limit_resume else {}),
                                          **({"now": True} if resume_now else {})})
     return run
+
+
+def carries_on(revises: Run | None) -> bool:
+    """Whether a run that revises ``revises`` carries on what that one was asked: it stopped short. Else what is asked is new."""
+    return revises is not None and revises.status != "done"
 
 
 def _owner(revises: Run | None, agent):
@@ -532,87 +541,99 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
                      resolution=resolution, agent=agent)
 
 
-def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False, little_room: bool = False) -> Run:
-    """Ask for changes: a run that resumes ``run``'s session with the human's note, on its profile. One whose
-    session has little room left says so and starts only with ``anyway`` or ``little_room``; one at its context limit
-    doesn't start (``context_limit.refusal``). ``anyway`` also: a Convert to issue goes on beside a linked subagent at work
-    (``convert.waits``), which ``little_room`` says nothing of."""
-    instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
-    if run.job_id:
-        raise RunRefused(f"run {run.pk} is job {run.job_id}'s: a job's runs move with the job (its plan card, Retry)")
-    if run.attempt_id:
-        raise RunRefused(f"run {run.pk} is an agent of a job: its job says what it is asked")
-    if run.kind == PLAYGROUND:  # JSW-124: the chat's next message is its follow-up (core.playground_chat.say)
-        raise RunRefused(f"run {run.pk} is a playground's chat turn: send the next message in its chat")
-    if run.status not in REVISABLE or not run.session_id:
-        raise RunRefused(f"run {run.pk} is {run.status}: only a run that ended with a session can be revised")
-    if not (note or "").strip():
-        raise RunRefused("say what to change")
-    if run.reply_closed:  # its question was given up on (a backlog request's Stop, JSW-35)
-        raise RunRefused(run.reply_closed)
-    if run.instance is not None and run.instance.retired:  # a revision resumes in the worktree, which is gone
-        raise RunRefused(run.instance.retired_refusal)
+def _way_on(run: Run, *, anyway: bool) -> go_on.GoOn:
+    """How ``run`` goes on, or its refusal: the rule's (``core.go_on``), then a linked subagent at work beside a conversion."""
+    found = go_on.answer(run)
+    if found is None:
+        raise RunRefused(f"run {run.pk} is {run.status}: nothing has stopped yet")
+    if found.refused:
+        raise RunRefused(found.refused)
+    if found.run is None:
+        raise RunRefused(f"run {run.pk} ended before it had a conversation, and so did any before it: start it again")
     if run.kind == "convert" and run.instance is not None:
         from .convert import waits
 
         waits(run.instance, anyway)
-    if reason := context_limit.refusal(run, anyway=anyway or little_room):
+    return found
+
+
+def _queue_from(found: Run, *, by: str, note: str, agent, anyway: bool, little_room: bool, **more) -> Run:
+    """The run that goes on with ``found``'s conversation, on its profile. With little room left in it, it says so and starts
+    only with ``anyway`` or ``little_room``; at its context limit never (``context_limit.refusal``)."""
+    if reason := context_limit.refusal(found, anyway=anyway or little_room):
         raise RunRefused(reason)
-    return queue_run(run.project, run.kind, by=by, note=note, revises=run, instance=run.instance, agent=agent)
+    if reason := go_on.end_process(found, go_on.line(found)):  # before the project's lock: it can take seconds
+        raise RunRefused(reason)
+    return queue_run(found.project, found.kind, by=by, note=note, revises=found, instance=found.instance, agent=agent, **more)
 
 
-def resumable(run: Run) -> bool:
-    """A run stopped on the usage limit that can be resumed (``queue_resume``)."""
-    return (run.outcome == "limit_stopped" and run.status in REVISABLE and bool(run.session_id)
-            and not run.reply_closed)
+def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False, little_room: bool = False) -> Run:
+    """Ask for changes: a run that goes on with ``run``'s conversation, told the human's note. ``anyway`` also: a Convert to
+    issue goes on beside a linked subagent at work (``convert.waits``), which ``little_room`` says nothing of."""
+    instance_guard.refuse(f"revise {_what(run.kind)}", key=run.issue_key)  # before the run's own refusals
+    found = _way_on(run, anyway=anyway)
+    if not (note or "").strip():
+        raise RunRefused("say what to change")
+    return _queue_from(found.run, by=by, note=note, agent=agent, anyway=anyway, little_room=little_room)
 
 
-def queue_resume(run: Run, *, by: str, now=None, resume_now: bool = False, agent=None) -> Run:
-    """"Resume after the reset" (JSW-47): a revision of ``run``'s session with ``run_again.resume_note``, at once when its
-    window's reset has passed (or isn't known), else not before it. A resolution's resolver or review that stopped is
-    carried on by the resume (its run is the resume's now).
+def queue_resume(run: Run, *, by: str, note: str = "", now=None, resume_now: bool = False, agent=None, anyway: bool = False,
+                 little_room: bool = False) -> Run:
+    """**The way on for a run that stopped** (JSW-177): Continue, with a message or without one, after a cancel, a failure or
+    a lost run; Resume after the usage limit (JSW-47). One that finished is asked for changes instead (``queue_revision``),
+    unless what was asked after it never started: then the message is what is asked.
 
-    "Resume now" (``resume_now``, JSW-65): the same revision with no wait, and the user's word that the usage window is
+    Resume: a revision with ``run_again.resume_note``, at once when its window's reset has passed (or isn't known), else not
+    before it. A resolution's resolver or review that stopped is carried on by it (its run is the resume's now).
+    "Resume now" (``resume_now``, JSW-65): with no wait, and the user's word that the usage window is
     open (``usage_limit.window_open``: every queued run of the station still waiting for the window is released). A resume of
     it already queued for the reset is released instead of a second one queued; without ``resume_now`` that is refused.
     A job's run (``jobs.resume_run``) resumes the same way, under its job."""
     instance_guard.refuse(f"resume {_what(run.kind)}", key=run.issue_key)
-    if run.outcome != "limit_stopped":
-        raise RunRefused(f"run {run.pk} didn't stop on the usage limit: ask for changes instead")
-    if run.job_id:
+    note = (note or "").strip()
+    if run.job_id or run.attempt_id:
+        if run.outcome != "limit_stopped" or note:
+            raise RunRefused(go_on.answer(run).refused if run.status not in LIVE else f"run {run.pk} is {run.status}")
+        if run.attempt_id:
+            return job_runs.resume_run(run, by=by, now=resume_now)
         try:
             return jobs.resume_run(run.job, run, by=by, now=resume_now)
         except jobs.JobRefused as exc:
             raise RunRefused(str(exc)) from None
-    if run.attempt_id:
-        return job_runs.resume_run(run, by=by, now=resume_now)
-    if not resumable(run):
-        raise RunRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
-                         "resumed")
-    if run.instance is not None and run.instance.retired:
-        raise RunRefused(run.instance.retired_refusal)
-    if run.kind == PLAYGROUND and run.instance is not None:  # before Resume now opens the window (JSW-124)
-        from .playground_chat import not_a_playground
-
-        if reason := not_a_playground(run.instance):
-            raise RunRefused(reason)
-    if (held := usage_limit.queued_resume(run)) is not None:
+    held = run if run.limit_resume and run.status == "queued" else usage_limit.queued_resume(run)
+    if held is not None:
         if not resume_now:
-            raise RunRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now")
-        usage_limit.window_open(by=by, run=run)
+            raise RunRefused(f"run {held.revises_id}'s resume (run {held.pk}) is already queued for the reset: Resume now "
+                             "(--now) starts it at once")
+        if note:
+            raise RunRefused(f"run {held.pk} is queued already and takes no message: cancel it to say something with the "
+                             "resume, or leave the message out")
+        usage_limit.window_open(by=by, run=held.revises)
         held.refresh_from_db()
         return held
-    if resume_now:
-        usage_limit.window_open(by=by, run=run)
-    now = now or timezone.now()
-    not_before = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > now and not resume_now else None
+    way = _way_on(run, anyway=anyway)
+    found, now = way.run, now or timezone.now()
+    asks_for = {"note": note, "by": by, "agent": agent, "anyway": anyway, "little_room": little_room}
+    if way.how != go_on.RESUME:
+        if resume_now:
+            raise RunRefused(f"run {found.pk} didn't stop on the usage limit, so there is no reset to pass over: continue it "
+                             "without that")
+        if found.status == "done" and (way.how == go_on.CHANGES or not note):
+            raise RunRefused(f"run {found.pk} finished its work: say what to change (Ask for changes; an executor's or a "
+                             "reviewer's: jsw run executor|reviewer KEY --revise --note FILE)" if way.how == go_on.CHANGES else
+                             f"run {found.pk} finished its work, and what was asked after it never started: say it again in "
+                             "the message")
+        return _queue_from(found, **asks_for)
     from .models import Resolution
 
-    resolution = (Resolution.objects.filter(resolver_run=run, status="resolving").first()
-                  or Resolution.objects.filter(review_run=run, status="reviewing").first())
-    return queue_run(run.project, run.kind, by=by, note=resume_note(run, now), revises=run, instance=run.instance,
-                     resolution=resolution, not_before=not_before, limit_resume=True, resume_now=resume_now,
-                     agent=agent)
+    waiting = Resolution.objects.filter(status__in=Resolution.LIVE, instance=found.instance)
+    resolution = next((r for r in waiting if go_on.stands(r.resolver_run if r.status == "resolving" else r.review_run) == found), None)
+    asks_for["note"] = run_again.with_message(resume_note(found, now), note)
+    not_before = found.limit_resets_at if found.limit_resets_at and found.limit_resets_at > now and not resume_now else None
+    resumed = _queue_from(found, resolution=resolution, not_before=not_before, limit_resume=True, resume_now=resume_now, **asks_for)
+    if resume_now:  # once it is queued: a refusal says nothing of the window
+        usage_limit.window_open(by=by, run=found)
+    return resumed
 
 
 def cancel_run(run: Run, *, by: str) -> Run:
@@ -753,7 +774,7 @@ def _prompt(run: Run) -> str:
         return job_runs.prompt(run)
     if run.revises_id:
         if run.limit_resume:  # JSW-47: whatever the skill, it carries on as it was asked to
-            text = RESUME_PROMPT.format(note=run.note)
+            text = RESUME_PROMPT.format(note=run.note, once=ONCE.get(run.kind, ""))
             if run.kind == PLAYGROUND:  # what the others did meanwhile, first (backlog 930), and its subagents' model
                 from .playground_chat import notes
 
@@ -769,6 +790,8 @@ def _prompt(run: Run) -> str:
         return run.note.rstrip() + "\n"
     if run.kind == "agent":
         return jobs.agent_prompt(run)
+    if carries_on(run.revises):  # Continue (JSW-177): the truth about its stop first, then the human's message
+        return RESUME_PROMPT.format(note=run_again.continue_note(run), once=ONCE.get(run.kind, ""))
     if run.revises_id:
         if run.kind == "assigner":
             return REPLY_PROMPT.format(note=run.note)
@@ -1127,6 +1150,9 @@ def run_setup(run_id: int) -> dict:
         if instance is not None and (reason := paused(instance, review_of=review_of)):
             return _fail(run, reason)
     try:
+        # It may have waited for hours (JSW-177): asked again whether its conversation goes on, and from there.
+        if run.revises_id and (reason := go_on.at_start(run)):
+            return _fail(run, reason)
         return _run_claimed(run, token)
     except DATABASE_GONE:
         raise  # says nothing of the run: core.liveness reads how it ended from its stream, or finds it lost
@@ -1183,6 +1209,14 @@ def _run_claimed(run: Run, token: str) -> dict:
     def on_start(pid: int) -> None:
         Run.objects.filter(pk=run.pk).update(pid=pid)
 
+    @contextmanager
+    def starting():
+        """Its row held while its process starts and its pid is kept: a cancel that came first starts none, one that comes
+        now waits, and finds a process to end (JSW-177)."""
+        with transaction.atomic():
+            row = Run.objects.select_for_update().filter(pk=run.pk).first()
+            yield row is not None and row.status == "running"
+
     tail = run_activity.Tail(stream, run.model)  # its activity, read on each beat (JSW-47)
     watch = run_watch.Watch(run, tail, folder)  # and what its limits ask for then
 
@@ -1193,7 +1227,7 @@ def _run_claimed(run: Run, token: str) -> dict:
         with open(folder / "prompt.md", "rb") as stdin, open(stream, "wb") as out, open(stderr, "wb") as err:
             result = worker_proc.run_in_group(
                 command(run, mcp_config), timeout_s=None,  # time never stops a run: core.run_limits
-                heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start,
+                heartbeat=beat, heartbeat_s=HEARTBEAT_S, on_start=on_start, starting=starting,
                 paused=lambda: asks.paused(run.pk), moved=watch.moved,  # due asks expire here, never on a read (JSW-68)
                 cwd=run.checkout_path or run.project.repo_path, env=_env(run, getattr(run, "job_token", "")),
                 stdin=stdin, stdout=out, stderr=err,
@@ -1239,7 +1273,7 @@ def _end(run: Run, watch: run_watch.Watch, *, exit_code: int | None = None, why:
         liveness would count a slow end as a dead run after ``PROCESS_GONE_AFTER``. Nothing is left to stop, so its
         answer is ignored, and a beat that can't be written is logged (the final transaction finds what liveness did)."""
         try:
-            _heartbeat(run.pk)
+            liveness.beat_ending(run)
         except Exception:  # noqa: BLE001 - liveness decides whether the row is lost
             log.exception("run %s: its end phase couldn't beat", run.pk)
 
@@ -1752,12 +1786,15 @@ def hook_urls(run: Run) -> dict:
 # --- reading -------------------------------------------------------------------------------------
 
 
-def payload(run: Run | None) -> dict | None:
+def payload(run: Run | None, line: list[Run] | None = None) -> dict | None:
+    """A run as every reader gets it. ``line``: its line's runs (``go_on.line``), when the caller has them."""
     if run is None:
         return None
     from .qa import station_name
 
     waiting = run.asks.filter(status="pending").count() if run.status == "running" else 0
+    way = go_on.answer(run, line)
+    goes = way is not None and way.run is not None
     levels, ended = run_costs.context_levels(), run.finished is not None and bool(run.session_id)
     return {
         "id": run.pk, "kind": run.kind, "status": run.status, "requested_by": run.requested_by, "note": run.note,
@@ -1769,9 +1806,12 @@ def payload(run: Run | None) -> dict | None:
         "cost_usd": run.cost_usd, "error": run.error,
         # A pending question or permission: the run waits for the human (slice 4b).
         "waiting": waiting,
-        # Ask for changes (slice 4c): the run it revises, and whether it can be revised itself.
         "revises": run.revises_id,
-        "revisable": run.status in REVISABLE and bool(run.session_id) and not run.reply_closed,
+        # JSW-177, how it goes on (``core.go_on``): {from, how: resume | continue | changes | start, refused}; null while it is
+        # under way. The two after it are worked out from it: its conversation takes a message; it resumes after the limit.
+        "go_on": way.payload() if way is not None else None,
+        "revisable": goes and not way.refused,
+        "resumable": goes and way.how == go_on.RESUME and (not way.refused or bool(run.job_id or run.attempt_id)),
         # Why its question can no longer be answered ("" = it can): a backlog request stopped waiting (JSW-35).
         "reply_closed": run.reply_closed,
         # An executor run (slice 6a): its issue, its worktree and its instance.
@@ -1797,11 +1837,11 @@ def payload(run: Run | None) -> dict | None:
         **run_costs.costs_payload(run),
         # JSW-47: what its stream last showed ({at, tool, turns, context, cost_usd}; {} before its first line), quiet
         # minutes once its stream is quiet for the threshold (null otherwise, or while it waits on a card), a limit
-        # stop ({window, resets_at}, else null) and whether it can be resumed, and a queued row's not-before time.
+        # stop ({window, resets_at}, else null), and a queued row's not-before time.
         "activity": run.activity or {}, "last_line_at": run.last_line_at,
         "quiet_min": run_activity.quiet_min(run, waiting=waiting > 0) if run.status == "running" else None,
         "quiet_after_min": settings.JSW_RUN_QUIET_MIN,
-        "limit": run_activity.limit_payload(run), "resumable": resumable(run),
+        "limit": run_activity.limit_payload(run),
         "not_before": run.not_before, "limit_resume": run.limit_resume,
         # JSW-58: the row's numbers. An ended run's summary ({turns, context, window, window_source, share, totals},
         # null while live or unmeasured; a live run's are its activity's), the context warnings' thresholds and the

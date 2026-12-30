@@ -762,7 +762,7 @@ def test_a_jobs_run_is_the_jobs(project, station):
     with pytest.raises(RunRefused, match="queued by its job"):
         queue_run(project, "task", by="s")
     station.run_due()
-    with pytest.raises(RunRefused, match="is an agent of a job"):
+    with pytest.raises(RunRefused, match="is an agent of job"):
         queue_revision(runs_of(job)[0], by="s", note="more")
 
 

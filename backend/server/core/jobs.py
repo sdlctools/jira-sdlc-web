@@ -110,7 +110,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import context_limit, epics
+from . import context_limit, epics, go_on
 from .events import emit
 from .models import Job, Project, Run
 from .run_again import again, resume_note
@@ -362,54 +362,50 @@ def resume_run(job: Job, run: Run, *, by: str, now: bool) -> Run:
     """"Resume now" or "Resume after the reset" on a job's run that stopped on the usage limit (JSW-65): a revision of
     its session (``run_again.resume_note``, ``limit_resume``), never a fresh run. Its resume already queued: ``now`` releases it
     (``window_open``), else it is refused. ``now`` also records the user's word that the window is open."""
-    from .setup_runs import resumable
-
     if run.outcome != "limit_stopped":
         raise JobRefused(f"run {run.pk} didn't stop on the usage limit: Retry the job instead", 409)
-    if not resumable(run):
-        raise JobRefused(run.reply_closed or f"run {run.pk} is {run.status}: only a run that ended with a session can be "
-                         "resumed", 409)
-    if job.state not in LIVE_STATES:
-        raise JobRefused(f"job {job.pk} is {job.state}: its runs resume while it runs", 409)
-    latest = job.runs.filter(kind=run.kind, job_node=run.job_node).order_by("-pk").first()
-    held = queued_resume(run)
-    if latest is not None and latest.pk != run.pk and latest != held:
-        raise JobRefused(f"run {run.pk} isn't {_what(run).split(' (')[0]}'s latest run: run {latest.pk} is", 409)
-    if held is not None:
-        if not now:
-            raise JobRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset; --now resumes now",
-                             409)
-        window_open(by=by, run=run, job=job)
-        held.refresh_from_db()
-        return held
-    if now:
-        window_open(by=by, run=run, job=job)
+    if not go_on.session_made(run):
+        raise JobRefused(f"run {run.pk} stopped before it had a conversation: its job starts it again by itself", 409)
     note = resume_note(run, timezone.now())
     reset = run.limit_resets_at if run.limit_resets_at and run.limit_resets_at > timezone.now() else None
-    with transaction.atomic():
+    with transaction.atomic():  # judged under the job's lock: the step mover may have queued, or started, it meanwhile
         job = _lock(job)
-        if queued_resume(run) is not None:  # the step mover queued it meanwhile
-            raise JobRefused(f"run {run.pk}'s resume is already queued", 409)
-        return queue_job_run(job, run.kind, run.job_node, by=by, note=note, revises=run,
-                             not_before=None if now else reset, limit_resume=True, role=run.role, now=now)
+        if job.state not in LIVE_STATES:
+            raise JobRefused(f"job {job.pk} is {job.state}: its runs resume while it runs", 409)
+        latest, held = _latest_of(job, run), queued_resume(run)
+        if latest != run and latest != held:
+            raise JobRefused(f"run {run.pk} isn't {_what(run).split(' (')[0]}'s latest run: run {latest.pk} is", 409)
+        if held is not None and not now:
+            raise JobRefused(f"run {run.pk}'s resume (run {held.pk}) is already queued for the reset: Resume now (--now) "
+                             "starts it at once", 409)
+        if held is None:
+            resumed = queue_job_run(job, run.kind, run.job_node, by=by, note=note, revises=run,
+                                    not_before=None if now else reset, limit_resume=True, role=run.role, now=now)
+    if now:
+        window_open(by=by, run=run, job=job)
+    if held is not None:
+        held.refresh_from_db()
+    return held or resumed
+
+
+def _latest_of(job: Job, run: Run) -> Run | None:
+    """The latest run of ``run``'s step or node."""
+    return job.runs.filter(kind=run.kind, job_node=run.job_node).order_by("-pk").first()
 
 
 def resume_job(job: Job, *, by: str) -> Job:
     """"Resume now" on a paused job (JSW-65): the user's word that the window is open (``window_open``), which releases
     every held node (a limit resume queued for the reset, a node queued behind the hold); a node whose latest run
     stopped on the limit with no resume queued yet is resumed in its session now."""
-    from .setup_runs import resumable
-
     runs = list(job.runs.order_by("pk"))
-    stopped = [r for r in _latest(runs).values()
-               if r.outcome == "limit_stopped" and resumable(r) and queued_resume(r) is None]
+    stopped = [r for r in _latest(runs).values() if r.outcome == "limit_stopped" and go_on.session_made(r)]
     if job.state not in LIVE_STATES or (paused(runs) is None and not stopped):
         raise JobRefused(f"job {job.pk} isn't paused on the usage limit: nothing to resume", 409)
     window_open(by=by, job=job)
     with transaction.atomic():
         job = _lock(job)
         for run in stopped:
-            if queued_resume(run) is None:
+            if _latest_of(job, run) == run:  # else the step mover resumed it meanwhile
                 queue_job_run(job, run.kind, run.job_node, by=by, note=resume_note(run, timezone.now()), revises=run,
                               limit_resume=True, role=run.role, now=True)
         emit("job.resumed", job, {"by": by, "now": True, "state": job.state,
@@ -1339,7 +1335,7 @@ def _stop(job: Job, run: Run | None, reason: str) -> None:
 def _resume(job: Job, run: Run, now) -> str:
     """Resume ``run`` for a mechanical stop (``core.run_again``): ``""`` when it did (or nothing was due), else why the node
     stops."""
-    then = again(run, now, session=bool(run.session_id))
+    then = again(run, now)
     if then is None:
         return "not mechanical"
     if isinstance(then, str):
@@ -1347,8 +1343,9 @@ def _resume(job: Job, run: Run, now) -> str:
     if then.resumes:
         queue_job_run(job, run.kind, run.job_node, by="job", note=then.note, revises=run, not_before=then.not_before,
                       limit_resume=then.limit_resume, lost_resume=then.lost_resume, role=run.role)
-    else:  # lost before it started: queued again as it was
-        queue_job_run(job, run.kind, run.job_node, by="job", note=run.note, lost_resume=True, role=run.role)
+    else:  # it stopped before it had a conversation of its own: queued again as it was, on the one it went on from if any
+        queue_job_run(job, run.kind, run.job_node, by="job", note=run.note, revises=run.revises, not_before=then.not_before,
+                      limit_resume=run.limit_resume, lost_resume=then.lost_resume, role=run.role)
     return ""
 
 

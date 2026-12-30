@@ -1,24 +1,76 @@
-"""**From which run a line of runs goes on** (JSW-177): the one place that says it. A line is what goes on as one, as a
-playground's chat: its turns, each of which resumes the one before (``chains``).
+"""**Can a run's conversation go on, from which run, and how** (JSW-177): one rule, for every run, and the one place that says
+it. The page, ``jsw`` (both by the run's ``go_on``), the queue (``setup_runs.queue_run``), a job's own resumes and the start of a
+run that waited all ask here; nobody else decides.
 
-It goes on from its last run that has a conversation (``last_with_conversation``). One that never had any is passed over:
-cancelled or failed while it was queued, or ended before Claude's first message (``session_made``).
+**A run's line** (``line``) is what goes on as one:
+
+| the run | its line |
+| -- | -- |
+| an issue's | its kind's runs in that worktree |
+| a playground's chat turn | its chat (``chains``) |
+| Convert to issue | the playground's conversions |
+| a planning run | its plan: the runs that go on from one another, never the project's other plans |
+| a step on the Stack tab | that step's runs |
+
+**From where**: the line's last run that has a conversation (``last_with_conversation``). One that never had any is passed
+over, as if it had not been asked for: cancelled or failed while it was queued, or ended before Claude's first message
+(``session_made``). So every later run of the line has the same answer.
+
+**How** (``GoOn.how``):
+
+| | when |
+| -- | -- |
+| ``resume`` | that run stopped on the usage limit |
+| ``continue`` | it stopped short (cancelled, failed, lost), or finished and what was asked after it never started |
+| ``changes`` | it finished: ask for changes |
+| ``start`` | no run of the line has a conversation |
+
+**Refused** (``GoOn.refused``), in words that name only a way there is. Not here: that little room is left in the conversation
+(``context_limit.refusal``: the asker may go on), and what holds the worktree at the moment (``queue_run``).
+
+**When.** Asked as the run is shown, as it is queued (under the project's lock) and as it starts (``at_start``): a resume can
+wait for hours. Before a conversation goes on, a process of the run that the app had taken for lost is ended
+(``end_process``), so one conversation never has two.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
 
+from . import context_limit, liveness
+from .conversation_sync import claude_projects_dir, encode
 from .models import Run
+
+RESUME, CONTINUE, CHANGES, START = "resume", "continue", "changes", "start"
+CHAT, HANDOVER, CONVERT, PLAN = "playground", "handover", "convert", "assigner"
+
+
+@dataclass(frozen=True)
+class GoOn:
+    run: Run | None  # from which
+    how: str
+    refused: str = ""
+
+    def payload(self) -> dict:
+        return {"from": self.run.pk if self.run is not None else None, "how": self.how, "refused": self.refused}
+
+
+# --- the line, and where its conversation is ---------------------------------------------------------------------------------
 
 
 def session_made(run: Run) -> bool:
     """Whether claude made ``run``'s session: its stream holds claude's own message (an ``assistant`` event), which
     claude writes to the session's transcript as it goes. A run that failed to spawn, was refused after its claim or
     was stopped before claude answered has none, and its session id, chosen at the claim, names a conversation claude
-    never wrote: ``--resume`` on it answers ``No conversation found``."""
+    never wrote: ``--resume`` on it answers ``No conversation found``. With no stream to read (an instance's copy of the
+    database has none), a run whose process ran is taken to have one."""
     from .setup_runs import run_dir
 
+    if not run.session_id:
+        return False
     try:
         with open(run_dir(run) / "stream.jsonl", encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -31,7 +83,7 @@ def session_made(run: Run) -> bool:
                 if isinstance(event, dict) and event.get("type") == "assistant":
                     return True
     except OSError:
-        return False
+        return run.pid is not None or run.status == "done" or bool(run.outcome)
     return False
 
 
@@ -46,4 +98,157 @@ def chains(rows) -> dict[int, int]:
 
 def last_with_conversation(rows: list[Run]) -> Run | None:
     """The latest of ``rows`` (a line, oldest first) whose session claude made: where the line goes on from."""
-    return next((run for run in reversed(rows) if run.session_id and session_made(run)), None)
+    return next((run for run in reversed(rows) if session_made(run)), None)
+
+
+def _chain(run: Run, rows) -> list[Run]:
+    ids = chains(rows.values_list("pk", "revises_id"))
+    return list(rows.filter(pk__in=[pk for pk, first in ids.items() if first == ids.get(run.pk)]))
+
+
+def plan(run: Run) -> list[Run]:
+    """Every run of ``run``'s plan, oldest first: the first planning run, and each that went on from one of them."""
+    return _chain(run, Run.objects.filter(project=run.project_id, kind=run.kind).order_by("created", "pk"))
+
+
+def line(run: Run) -> list[Run]:
+    """The runs of ``run``'s line, oldest first (the module's table)."""
+    if run.kind == PLAN:
+        return plan(run)
+    rows = Run.objects.filter(project=run.project_id, kind=run.kind).order_by("created", "pk")
+    if run.kind == CHAT:
+        return _chain(run, rows.filter(instance=run.instance_id))
+    if run.instance is not None:  # its worktree's, without those of a wiped one that was at the same path
+        rows = run.instance.own_runs().filter(kind=run.kind).order_by("created", "pk")
+    else:
+        rows = rows.filter(checkout_path=run.checkout_path)
+    return list(rows)
+
+
+def stands(run: Run | None) -> Run | None:
+    """The run whose end counts where ``run`` is the last asked for: ``run`` itself, or, when it ended without ever having had
+    a conversation, the nearest one it went on from that has; ``run`` when none does."""
+    one = run
+    while one is not None and one.status != "done" and not liveness.is_busy(one) and not session_made(one):
+        one = one.revises
+    return one or run
+
+
+# --- the answer ----------------------------------------------------------------------------------------------------------------
+
+
+def _how(found: Run | None, rows: list[Run]) -> str:
+    if found is None:
+        return START
+    if found.outcome == "limit_stopped":
+        return RESUME
+    return CHANGES if found.status == "done" and rows[-1].pk == found.pk else CONTINUE
+
+
+def _place(run: Run) -> str:
+    """Why nothing goes on where ``run`` worked."""
+    instance = run.instance
+    if instance is None:
+        return ""
+    if instance.retired:
+        return instance.retired_refusal
+    if run.kind == CHAT:
+        from .playground_chat import not_a_playground
+
+        return not_a_playground(instance)
+    if run.kind == CONVERT and instance.kind != "playground":  # converted meanwhile
+        from .convert import refusal
+
+        return refusal(instance)
+    return ""
+
+
+def deleted(run: Run) -> bool:
+    """Whether Claude Code has deleted ``run``'s conversation from the disk, as it does with old ones. What can't be read isn't
+    taken for deleted."""
+    name, folders = f"{run.session_id}.jsonl", []
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    for projects in dict.fromkeys((claude_projects_dir(), *([Path(config) / "projects"] if config else []))):
+        if (projects / encode(run.checkout_path or run.project.repo_path) / name).exists():
+            return False
+        try:
+            folders += [entry.path for entry in os.scandir(projects) if entry.is_dir()]
+        except OSError:
+            continue
+    return bool(folders) and not any(os.path.exists(os.path.join(folder, name)) for folder in folders)
+
+
+def conversation(run: Run, rows: list[Run] | None = None) -> GoOn:
+    """How ``run``'s line goes on, whatever way its kind is asked by. ``rows``: the line, when the caller has it."""
+    rows = line(run) if rows is None else rows
+    found = last_with_conversation([one for one in rows if not liveness.is_busy(one)])
+    return GoOn(found, _how(found, rows), _refused(run, rows, found))
+
+
+def _refused(run: Run, rows: list[Run], found: Run | None) -> str:
+    if reason := _place(run):
+        return reason
+    if (busy := next((one for one in reversed(rows) if liveness.is_busy(one)), None)) is not None:
+        if busy.status == "cancelled":
+            return f"run {busy.pk} is {liveness.STOPPING}: try again in a few seconds"
+        return f"run {busy.pk} goes on here already: it is {busy.status}"
+    if found is None:
+        return ""
+    order = [one.pk for one in rows]
+    if run.pk in order and order.index(run.pk) < order.index(found.pk):
+        return f"run {found.pk} came after run {run.pk}: go on from that one"
+    if closed := found.reply_closed or run.reply_closed:  # its question was given up on (a request's Stop, JSW-35)
+        return closed
+    if deleted(found):
+        return f"Claude Code has deleted the conversation of run {found.pk} from the disk: start again"
+    fresh = {"fresh": "start a new chat"} if run.kind == CHAT else {}
+    return context_limit.refusal(found, anyway=True, **fresh)
+
+
+def answer(run: Run, rows: list[Run] | None = None) -> GoOn | None:
+    """What a person is offered for ``run``; None while it is queued or running: nothing has stopped."""
+    if run.status in liveness.LIVE:
+        return None
+    if run.kind == HANDOVER:
+        return GoOn(None, START, "a handover run reads a lead's conversation once: ask for another one in Settings, Lead")
+    if run.job_id or run.attempt_id:
+        found = run if session_made(run) else None
+        whose = (f"job {run.job_id}'s, which goes on as one: its page has Retry and Resume" if run.job_id else
+                 f"an agent of job {run.attempt.task.block.job_id}, which decides what comes next")
+        return GoOn(found, _how(found, [run]), f"run {run.pk} is {whose}")
+    found = conversation(run, rows)
+    if run.kind == CHAT and not found.refused and found.how != RESUME:
+        return GoOn(found.run, found.how, f"run {run.pk} is a playground's chat turn: send the next message in its chat "
+                                          f"(jsw playground say {run.instance_id})")
+    return found
+
+
+# --- as it starts ----------------------------------------------------------------------------------------------------------------
+
+
+def end_process(found: Run, rows: list[Run] | None = None) -> str:
+    """The process of ``found``, or of a run after it in its line, that lives on though the app took the run for lost: ended.
+    Why the conversation can't go on, when it couldn't be ("" when nothing of it runs)."""
+    for one in rows if rows is not None else [found]:
+        if one.created < found.created or liveness.is_busy(one) or not liveness.process_alive(one):
+            continue
+        liveness.kill(one)
+        if liveness.process_alive(one):
+            return (f"run {one.pk}'s process still runs (pid {one.pid}), though the app lost it, and couldn't be ended: "
+                    "try again in a few seconds")
+    return ""
+
+
+def at_start(run: Run) -> str:
+    """Why ``run``, claimed and about to go on with the conversation of the one it revises, may not after all; "" when it may."""
+    before = run.revises
+    if run.job_id or run.attempt_id:  # its job decided that it goes on, and from which run
+        return f"Claude Code has deleted the conversation of run {before.pk} from the disk" if deleted(before) \
+            else end_process(before)
+    rows = [one for one in line(run) if one.pk != run.pk]
+    now = conversation(before, rows)
+    if now.refused:
+        return now.refused
+    if now.run is None or now.run.pk != before.pk:
+        return f"run {before.pk} isn't where this goes on from any more"
+    return end_process(before, rows)

@@ -74,10 +74,10 @@ def busy(instance: Instance) -> str:
     from .playground_agents import refusal as agents_refusal
     from .setup_runs import HOLDS_WORKTREE, JOB_KINDS
 
-    run = instance.project.runs.filter(status__in=liveness.LIVE, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
+    run = instance.project.runs.filter(liveness.BUSY, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
                                        checkout_path=instance.worktree_path).first()
     if run is not None:
-        return f"a {run.get_kind_display()} run is {run.status} in this worktree (run {run.pk})"
+        return f"a {run.get_kind_display()} run is {liveness.standing(run)} in this worktree (run {run.pk})"
     if (live := landing.live_landing(instance.project, instance.worktree_path)) is not None:
         return f"landing {live.pk} is {live.status}"
     return open_session_refusal(instance) or agents_refusal(instance)
