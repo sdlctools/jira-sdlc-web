@@ -8,7 +8,6 @@ import type { Idea, IdeaDetail, IdeaQuestion } from "../../api/ideas";
 import type { Project } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
 import { appEvent, installEventSource, openEventStream } from "../../test/eventSource";
-import { pasteInto } from "../../test/pasteInto";
 import { renderApp } from "../../test/renderApp";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -110,10 +109,10 @@ describe("a project's ideas", () => {
     renderApp("/projects/cta/ideas");
     await userEvent.click(await screen.findByTestId("ideas-add"));
     const dialog = screen.getByRole("dialog", { name: "Add an idea" });
-    await pasteInto(within(dialog).getByRole("textbox", { name: "Title" }), "New one");
-    await pasteInto(within(dialog).getByRole("textbox", { name: "In your words" }), "What if?");
-    await pasteInto(within(dialog).getByRole("textbox", { name: "The design" }), "A plan.");
-    await pasteInto(within(dialog).getByRole("textbox", { name: "Refs" }), "JSW-52");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Title" }), "New one");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "In your words" }), "What if?");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "The design" }), "A plan.");
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Refs" }), "JSW-52");
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Depends on" }));
     await userEvent.click(await screen.findByRole("option", { name: "#2 A brainstorm mode" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Add" }));

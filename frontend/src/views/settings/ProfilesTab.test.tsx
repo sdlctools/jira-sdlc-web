@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 
 import { ApiError } from "../../api/client";
 import { expectNoAxeViolations } from "../../test/axe";
-import { pasteInto } from "../../test/pasteInto";
 import { PROFILES, profile } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
 
@@ -54,14 +53,14 @@ describe("Settings → Worker profiles", () => {
     const dialog = await screen.findByRole("dialog", { name: "New worker profile" });
     const submit = within(dialog).getByRole("button", { name: "Save the profile" });
     expect(submit).toBeDisabled(); // a name and a model first
-    await pasteInto(within(dialog).getByRole("textbox", { name: "Name" }), "opus-high");
-    await pasteInto(within(dialog).getByRole("textbox", { name: "Model" }), "claude-haiku-5-5");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "opus-high");
+    await user.type(within(dialog).getByRole("textbox", { name: "Model" }), "claude-haiku-5-5");
     await user.click(within(dialog).getByRole("combobox", { name: "Effort" }));
     await user.click(await screen.findByRole("option", { name: "low" }));
     await user.click(submit);
     expect(await within(dialog).findByText("another profile has this name")).toBeInTheDocument();
     await user.clear(within(dialog).getByRole("textbox", { name: "Name" }));
-    await pasteInto(within(dialog).getByRole("textbox", { name: "Name" }), "haiku-low");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "haiku-low");
     await user.click(submit);
     expect(profilesApi.createProfile).toHaveBeenLastCalledWith({ name: "haiku-low", model: "claude-haiku-5-5", effort: "low", note: "" });
     expect(await screen.findByTestId("profiles-saved")).toHaveTextContent("haiku-low is saved.");
