@@ -7,6 +7,7 @@ evidence is its ``qa/`` folder, and under "QA required" the reviewer waits for i
 """
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -322,10 +323,14 @@ def test_a_qa_run_goes_on_only_with_the_code_it_had_looked_at(
         return queue_revision(run, by="s", note="And step 2.") if how == "finished" else queue_resume(run, by="s")
 
     heads["."] = "c" * 40
-    with pytest.raises(RunRefused, match=rf"the code of APP-7 moved since QA run {run.pk} looked at it \(the root aaaaaaa then, "
-                                         r"the root ccccccc now\): start a new QA run"):
+    moved = (f"the code of APP-7 moved since QA run {run.pk} looked at it (the root aaaaaaa then, the root ccccccc now): "
+             "start a new QA run")
+    with pytest.raises(RunRefused, match=re.escape(moved)):
         goes_on()
+    shown = setup_runs.payload(run)  # and its page says so, with nothing to press
+    assert (shown["go_on"]["refused"], shown["revisable"], shown["resumable"]) == (moved, False, False)
     heads["."] = "a" * 40
+    assert setup_runs.payload(run)["go_on"]["refused"] == ""
     on = goes_on()
     heads["."] = "c" * 40  # pushed before it started
     assert run_setup(on.pk)["status"] == "failed"

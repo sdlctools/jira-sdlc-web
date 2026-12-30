@@ -384,7 +384,7 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
 
     if kind == "qa" and not qa.station_setting().enabled:  # one browser, on a station that has one (JSW-51)
         raise RunRefused(f"QA: no browser on {qa.station_name()}: this station doesn't run QA (Settings → QA)")
-    if in_worktree and resolution is None and (reason := _qa_holds(kind, instance, revises)):
+    if in_worktree and resolution is None and (reason := _qa_holds(kind, instance)):
         raise RunRefused(reason)
     if kind == "reviewer" and resolution is None and revises is None and (line := qa.report_line(instance)):
         note = f"{note}\n{line}".strip()
@@ -472,16 +472,13 @@ def _no_place(kind: str, instance) -> str:
     return refusal(instance)
 
 
-def _qa_holds(kind: str, instance, revises: Run | None) -> str:
-    """Why QA holds a run back that judges an issue's code ("" when it doesn't), a new one and one that goes on alike, asked as
-    it is queued and as it starts (JSW-177): under "QA required" a review waits for QA on the code as it is now (JSW-51), and
-    a QA run goes on only with the code it had looked at, since its verdict counts for the code at its end. Never asked of a
-    merge conflict's resolution review."""
+def _qa_holds(kind: str, instance) -> str:
+    """Why QA holds a review back ("" when it doesn't), a new one and one that goes on alike, asked as it is queued and as it
+    starts (JSW-177): under "QA required" it waits for QA on the code as it is now (JSW-51). Never asked of a merge conflict's
+    resolution review. Whether a QA run itself goes on over newer code is the rule's (``core.go_on``)."""
     from . import qa
 
-    if kind == "reviewer":
-        return qa.review_refusal(instance)
-    return qa.moved_refusal(instance, revises) if kind == "qa" and revises is not None else ""
+    return qa.review_refusal(instance) if kind == "reviewer" else ""
 
 
 def carries_on(revises: Run | None) -> bool:
@@ -1190,17 +1187,17 @@ def run_setup(run_id: int) -> dict:
 
 
 def _not_now(run: Run) -> str:
-    """Why ``run``, which judges an issue's code, doesn't start after all, though it was let in as it was queued: the issue was
-    paused since (JSW-32), or its code moved on, or QA on it is owed (JSW-177)."""
+    """Why ``run``, a review, doesn't start after all, though it was let in as it was queued: the issue was paused since
+    (JSW-32), or its code moved on and QA on it is owed (JSW-177)."""
     from .landing import paused
     from .models import Resolution
 
-    if run.kind not in ("reviewer", "qa"):
+    if run.kind != "reviewer":
         return ""
     review_of = Resolution.objects.filter(review_run=run).first()  # a resolution's own review (JSW-33)
-    if run.kind == "reviewer" and (reason := paused(run.instance, review_of=review_of)):
+    if reason := paused(run.instance, review_of=review_of):
         return reason
-    return "" if review_of is not None else _qa_holds(run.kind, run.instance, run.revises)
+    return "" if review_of is not None else _qa_holds(run.kind, run.instance)
 
 
 def never_started(run_id: int, *, starts: int, why: str) -> dict:

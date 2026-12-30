@@ -236,7 +236,7 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   | no op of the playground under way; no linked subagent at work, unless the person goes on anyway | Convert; Convert and a chat's turn |
   | the issue isn't paused by a merge conflict, but for that conflict's own review | reviewer; as it starts, again |
   | under "QA required", QA cleared the code as it is now | reviewer, but for a conflict's review; as it starts, again |
-  | the code is still what that QA run had looked at: its verdict counts for the code at its end | a QA run that goes on; as it starts, again |
+  | the code is still what that QA run had looked at: its verdict counts for the code at its end (`go_on`, so its page says it before a press) | a QA run that goes on; as it starts, again |
   | no other run of the main checkout | assigner, the Stack tab's steps |
 
   An approval is information, never a gate. Whether the base moved is the machine's to ask, at the merge.

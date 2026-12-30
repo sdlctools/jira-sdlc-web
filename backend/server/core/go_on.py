@@ -25,7 +25,8 @@ over, as if it had not been asked for: cancelled or failed while it was queued, 
 | ``changes`` | it finished: ask for changes |
 | ``start`` | no run of the line has a conversation |
 
-**Refused** (``GoOn.refused``), in words that name only a way there is. Not here: that little room is left in the conversation
+**Refused** (``GoOn.refused``), in words that name only a way there is. A QA run's too when the code moved since it looked at it
+(``qa.moved_refusal``, from git's files, no git run). Not here: that little room is left in the conversation
 (``context_limit.refusal``: the asker may go on), and what holds the worktree or the code at the moment, which is asked of a new
 run and of one that goes on alike (``queue_run``; docs/architecture.md, *What lets a run in*).
 
@@ -265,6 +266,10 @@ def _kept(found: Run) -> str:
         from .backlog import kept_from
 
         return kept_from(found)
+    if found.kind == "qa" and found.instance is not None:
+        from .qa import moved_refusal
+
+        return moved_refusal(found.instance, found)
     return ""
 
 

@@ -60,7 +60,8 @@ NEVER = {"status": "failed", "spoke": False, "exit_code": None,
 
 # --- the issues -----------------------------------------------------------------------------------------------------------
 issues = [("The basket keeps its rows", "limit"), ("Search by colour", "cancelled"), ("Export the orders", "never started"),
-          ("Print an invoice", "failed"), ("Sort by price", "its conversation is gone"), ("Share a list", "went on"), ("Print the old lists", "long ago")]
+          ("Print an invoice", "failed"), ("Sort by price", "its conversation is gone"), ("Share a list", "went on"), ("Print the old lists", "long ago"),
+          ("Round the prices", "QA looked at other code")]
 rows = []
 for n, (summary, how) in enumerate(issues, 1):
     JiraIssue.objects.update_or_create(project=project, key=f"ONA-{n}", defaults={
@@ -80,6 +81,8 @@ run("executor", 170, 120, rows[5], revises=first, session_id=first.session_id, n
     report="Lists can be shared.\n\nQA: none, because nothing shows in a browser", size=820_000)
 run("reviewer", 100, 90, rows[5], size=820_000, **CANCELLED)
 run("executor", 40 * 24 * 60 + 60, 40 * 24 * 60 + 20, rows[6], **CANCELLED)
+run("executor", 100, 80, rows[7], status="done", report="Prices are rounded.")
+run("qa", 70, 60, rows[7], heads={".": "a1b2c3d" + "0" * 33}, **CANCELLED)
 
 # --- the Stack tab ----------------------------------------------------------------------------------------------------------
 run("survey", 300, 280, **CANCELLED)
