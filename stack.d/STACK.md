@@ -28,7 +28,7 @@ request goes into it; the merge is a patch release (`release.yml` tags it), merg
 
 | Component | What it does | Runs as | Listens on (main) | Ready when |
 | -- | -- | -- | -- | -- |
-| postgres | `jsw` (the app) and `jsw_dagster` (Dagster's storage) | Docker: `ops/docker-compose.yml` (main), `stack.d/compose.instance.yml` (instance) | 127.0.0.1:53190 | compose healthcheck |
+| postgres | `jsw` (the app) and `jsw_dagster` (Dagster's storage) | Docker: `ops/docker-compose.yml` (main), `stack.d/compose.instance.yml` (instance) | 127.0.0.1:53190 | compose healthcheck (`pg_isready` over TCP) |
 | api | Django + DRF | `venv/bin/python manage.py runserver` | 127.0.0.1:8590 | `GET /status/health/` → 200 |
 | dagster | schedules, sensors, ops | `venv/bin/dagster dev -m pipeline.definitions` | 127.0.0.1:8690 | `GET /server_info` answers |
 | frontend | the React UI | `yarn dev` in `frontend/` | 127.0.0.1:8790 | `GET /` → 200 |

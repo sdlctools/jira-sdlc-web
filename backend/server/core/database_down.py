@@ -7,6 +7,8 @@ where the container's address is gone); from a 500 of anything before a view, on
 answer. The 503: ``{error, reason: "database_down", start}``, ``start`` the command that
 brings it back (to this computer only). An error with the database up stays a 500. The page shows it and waits (``frontend/src/api/databaseDown.ts``);
 ``jsw`` prints ``error``.
+
+The api itself starts while it is down (``management/commands/runserver.py``, backlog 1154), asking ``unreachable``.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ import shlex
 
 from django.db import DatabaseError, InterfaceError, OperationalError, connection
 from django.http import JsonResponse
+from psycopg import pq
+from psycopg.conninfo import make_conninfo
 
 from . import instance_guard, this_station
 from .front_door import is_loopback
@@ -40,6 +44,17 @@ def is_down() -> bool:
     except (DatabaseError, InterfaceError):
         return True
     return False
+
+
+def unreachable() -> bool:
+    """Whether no database takes connections there at all: it is stopped, or starting or stopping (libpq's own ping, which
+    ``pg_isready`` is). One that answers and refuses this app (a wrong password, no such database) isn't down: False."""
+    if connection.vendor != "postgresql":
+        return False
+    at = connection.settings_dict
+    where = make_conninfo(host=at["HOST"] or None, port=at["PORT"] or None, user=at["USER"] or None, dbname=at["NAME"],
+                          connect_timeout=5)
+    return pq.PGconn.ping(where.encode()) in (pq.Ping.REJECT, pq.Ping.NO_RESPONSE)
 
 
 def said_down(request) -> JsonResponse:

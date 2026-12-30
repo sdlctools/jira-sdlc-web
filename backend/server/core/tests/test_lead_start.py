@@ -434,6 +434,21 @@ def test_a_late_handovers_final_message_with_a_nul_is_stored_without_it(project)
     assert lead_start.late_text("\x00\x00 ") == ""  # nothing but NULs: no brief, outcome not_written
 
 
+@pytest.mark.parametrize(("said", "brief"), [
+    ("Blue.\n\nEND OF HANDOVER BRIEF\n", "Blue."),
+    ("Blue.\r\n**END OF HANDOVER BRIEF**\r\n\n", "Blue."),
+    # Its words on a line of the brief itself: the lead's, kept; only the one that ends the message goes.
+    ("End yours with\nEND OF HANDOVER BRIEF\nas I do.\nEND OF HANDOVER BRIEF", "End yours with\nEND OF HANDOVER BRIEF\nas I do."),
+    ("End yours with\n> END OF HANDOVER BRIEF\nand no more.", "End yours with\n> END OF HANDOVER BRIEF\nand no more."),
+    # What Python takes for a line's end and no reader does.
+    ("a\x0cb\u2028c\u2029d\x85e\x0bf\x1cg — ש\nEND OF HANDOVER BRIEF", "a\x0cb\u2028c\u2029d\x85e\x0bf\x1cg — ש"),
+    ("END OF HANDOVER BRIEF", ""), ("", ""), (None, ""),
+])
+def test_a_late_brief_loses_only_the_mark_that_ends_it(said, brief):
+    """Backlog 1088: every line equal to the mark went, and a form feed or a Unicode line separator became a new line."""
+    assert lead_start.late_text(said) == brief
+
+
 @pytest.mark.django_db
 def test_a_late_handover_of_a_conversation_that_used_several_models_takes_its_last_turns_and_runs_once(  # noqa: F811
         project, staff, tmp_path, monkeypatch):  # noqa: F811

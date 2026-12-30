@@ -267,6 +267,13 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
     `allowed` with `decided_by` `rule:<run|project|issue>:<id>` and its `ask.answered` event, never a card, and the
     run's list says which rule allowed it, set by whom and when. `permit_mcp.py` is unchanged. A question is never
     matched, and refuses a run or project scope.
+  - **A run reads its own saved output without a card** (backlog item 1062). When a command prints a lot, Claude Code saves
+    the output under `~/.claude/projects/…/<session>/tool-results/`, and asks before the reads of it that it takes for an
+    edit (a `sed` with a pattern; which ones changes with its version), which no setting lifts; so the app answers yes, on the server, to a command that is such a read and nothing else: one line
+    that reads one file of the run's own conversation with `cat`, `head`, `tail`, `sed -n` (print only), `grep`, `cut` or
+    `wc`, joined only by `|`. The whole list, how it is held and what it can't close are in `core/own_output.py`; it takes what
+    is allowed, never what isn't forbidden, and a doubt or an error is a card. Each read is recorded `allowed` with
+    `decided_by` `rule:own:output`, its event, and its line on the run. A wider list is the user's decision.
 - **Pools**: one main-checkout run per project (a setup step or the assigner), one run per worktree (the executor or the reviewer);
   `queue_run` refuses a second one, and Dagster holds the same line (JSW-18, `pipeline/dagster.yaml`): each run's request is
   tagged `jsw/checkout` (its worktree, or the project's `repo_path`), one per value, and `jsw/kind=setup-run` caps them at
@@ -290,7 +297,11 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   worker would have (`liveness.end_unseen`, `setup_runs.end_unwatched`), with its report, outcome and cost, `finished` when
   its stream last grew, `exit_code` null. Every request that fails for it is one 503 (`core/database_down.py`), which the
   page says above every screen while its reads wait (`frontend/src/api/databaseDown.ts`); Postgres comes back with Docker
-  (`stack.d/README.md`). Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
+  (`stack.d/README.md`). An api that starts while the database is down starts all the same (backlog item 1154:
+  `core/management/commands/runserver.py`, for the LAN listener too): it says so in its log in one line, answers those
+  503s, and works again within seconds of the database's return, with no restart. Django's own `runserver` checks the
+  migrations before it listens, fails, and waits for a file to change; every other error at the start still stops it, a
+  database that answers and refuses the app (a wrong password) among them. Restarting Dagster (`./stack restart dagster|all`, and so the workspace's `./stack update`)
   is refused while it would kill work (`pipeline/busy.py`, JSW-97, the one busy check): a Dagster run from `QUEUED`
   to `CANCELING` of any kind but the safe ones (the syncs, `liveness`, `statuscheck`, `station-sync`: redone by their
   schedule or sensor), or a row `liveness.live_work` names (a skill run, an op, a setup or story action, a landing,
@@ -1502,3 +1513,4 @@ All of them run from the start (`DefaultScheduleStatus.RUNNING`), one of a kind 
 | 2026-12-08 | The app on the story machine, round 5 (JSW-92), the user's decisions on round 4's points. "Lead can edit": a story's dependencies are planning, so `jsw story KEY depends` (the `plan` scope: the lead's) is restored; the app writes Jira's Blocks link and refuses a cycle or a started feature, as before round 4, and the story page's click stays the `relink` command through the confirmed entry (checked by the same guard). "No backfill" (cutover, scope 4): a `jsw/qa` status only ever comes from a real QA run (or the user's override), never from the app's old clearance: a story in flight at the cutover runs its QA once more (none was in flight). Also: `repos.sh story`'s `hold=` line (contract `repos-story`) and the page's landing hold with its Release button |
 | 2026-12-08 | The app on the story machine, the fix round after review run 571 (JSW-92): the app acts on the machine's answer, never a state list of its own. A story's `who=script` action (its QA worktree, `qa / cut / script`; its refresh) is an `advance` step; a feature merge cut (`execute`, no executor run yet) starts under the grant or Start; a landing keeps every merge call's PRs (base tips across the CI wait); an unknown read never replaces the last state read completely (`MachineAnswer.known`, migration 0059), so one failed read lifts no pause; a failed resolution records an attempt only; "Waiting on you: approved" is the machine's `merge` by the user. The user's decision "Yours accepts any": a merge by policy needs each open head's `jsw/review` approval to name a reviewer run of the app for the issue (`records.app_approval`); the user's own Merge and `user.sh merge` take any approval recorded on the heads |
 | 2026-12-23 | A station simply ready ([stations.md](stations.md), [`stack.d/README.md`](../stack.d/README.md)): `./stack autostart` is a systemd user unit that updates, then starts, whatever the update said unless the database doesn't fit; the main database is backed up before every migrate. A station's token is traded for a new one a day into its life, both working until the new one is used, rather than a longer-lived one. "Ready" is worked out on the hub from what the station says of itself (`GET station/`), its code compared in the hub's own clones: other commits are a note, only another `api` or `events` a reason, since a station updates only as it starts. No command from the hub to a station |
+| 2026-12-30 | A run reads its own saved output without a card (JSW-176, backlog item 1062), by the list in `core/own_output.py`, which the user saw and agreed to, without `jq`: it opens other files and has a language of its own. The app's answer rather than a setting: Claude Code guards everything under `~/.claude` and takes most forms of `sed` for an edit, whatever is allowed. This is no Bash prefix rule (2026-11-28's decision stands): the whole command is read, and the file looked at on the disk |

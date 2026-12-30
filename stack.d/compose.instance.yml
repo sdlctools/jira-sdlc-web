@@ -16,7 +16,9 @@ services:
       instance:
         ipv4_address: ${JSW_PG_IP:?}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U jsw -d jsw"]
+      # Over TCP: on a new volume the image first runs a temporary server for its own setup, on the socket alone, then
+      # stops it; a check over the socket says healthy then, and the next step meets the shutdown (backlog 1076).
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U jsw -d jsw"]
       interval: 5s
       retries: 10
 

@@ -53,7 +53,7 @@ jobs:
           POSTGRES_DB: jsw
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U jsw" --health-interval 5s --health-timeout 5s --health-retries 12
+          --health-cmd "pg_isready -h 127.0.0.1 -U jsw" --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       DJANGO_SETTINGS_MODULE: server.settings_pytest_pg
       POSTGRES_HOST: 127.0.0.1

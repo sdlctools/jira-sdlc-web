@@ -5,8 +5,9 @@ and a station's through its tunnel at ``localhost:18790``) share theirs: under o
 other's login. So both names end in this installation's own suffix.
 
 The suffix comes from what every installation has and keeps: the computer's id (``/etc/machine-id``, else the host's
-name) and the folder it lives in (an instance's home, else the checkout). Not from the secret key: ``./stack`` starts
-``backend/.env.local`` from the example, so many installations share its placeholder. Hashed, so a name tells neither.
+name) and the folder it lives in (an instance's home, else the checkout). Not from the secret key: an installation
+from before backlog 1105 may still have the example's, as others do, and ``./stack new-secret-key`` changes it. Hashed, so
+a name tells neither.
 """
 
 import hashlib

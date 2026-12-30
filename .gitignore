@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 backend/.env.local
+backend/.env.local.new.*
 backend/server/db.sqlite3
 logs/
 pipeline/.dagster_home/

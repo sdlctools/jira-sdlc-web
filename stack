@@ -48,6 +48,12 @@
 #                                      (Postgres down) exits 4. Nothing is stopped then; --force goes
 #                                      ahead anyway
 #   ./stack logs <api|api-lan|dagster|frontend|postgres|autostart> [--instance N]
+#   ./stack new-secret-key [--instance N|auto]   a random DJANGO_SECRET_KEY in the env file (that one line, nothing
+#                                      else), then the api restarted when it runs: everybody signs in once more,
+#                                      agents' tokens go on. An env file ./stack makes has a random one already; start,
+#                                      status, restart and update say it, in one line, while an app's is public
+#                                      (key_is_public) or its api still has a public one (api_key_is_public).
+#                                      The key itself is never printed
 #   ./stack autostart <on|off|status>  the main checkout starts with the PC (off by default; stack.d/station.sh): a
 #                                      systemd user unit that runs ./stack update, then ./stack start, whatever the
 #                                      update said unless the database no longer fits the code. In the workspace,
@@ -124,7 +130,7 @@ PYTHON_VERSION=3.14
 HEALTH_PATH=/status/health/
 
 usage() {
-  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres|autostart>|autostart <on|off|status>> [--instance N|auto [--kind issue|job]]"
+  log "usage: ./stack <status|start|stop [--infra]|teardown|bootstrap|restart <api|dagster|frontend|all> [--force]|logs <api|api-lan|dagster|frontend|postgres|autostart>|new-secret-key|autostart <on|off|status>> [--instance N|auto [--kind issue|job]]"
 }
 
 svc_port() { case $1 in api | api-lan) echo "$API_PORT" ;; dagster) echo "$DAGSTER_PORT" ;; frontend) echo "$FRONTEND_PORT" ;; esac; }
@@ -264,10 +270,85 @@ load_env() {
 
 # --- the steps --------------------------------------------------------------------------------------
 
+# The app's secret key, DJANGO_SECRET_KEY in the env file (backlog 1105): what the app signs its sign-ins with. **Public**
+# is what the repository shows: the example's value, the settings' own (django-insecure-…, Django's word for one nobody
+# may keep), which is what an app with no DJANGO_SECRET_KEY line falls back to, so a missing one is public too. An empty
+# one is no key at all: Django refuses it, and the app answers nothing. It is said as they are. A key is never
+# printed, logged or an argument: awk reads it from the file, and the only thing said of one is whether it is public.
+# KEY_AWK reads its line as the settings do (python-dotenv; an instance's file: the shell): the last one counts.
+KEY_AWK='
+  function holds(line) { return line ~ /^[ \t]*(export[ \t]+)?DJANGO_SECRET_KEY[ \t]*=/ }
+  function value(line,   quote, end) {
+    sub(/^[^=]*=[ \t]*/, "", line); sub(/\r$/, "", line)
+    quote = substr(line, 1, 1)
+    if (quote == "\"" || quote == "\047") {
+      line = substr(line, 2); end = index(line, quote)
+      return end ? substr(line, 1, end - 1) : line
+    }
+    sub(/[ \t]+#.*$/, "", line); sub(/[ \t]+$/, "", line)
+    return line
+  }'
+
+# key_is_public: 0 yes, 1 no (or there is no env file yet: the one start makes has a random key).
+key_is_public() {
+  [ -f "$ENV_FILE" ] || return 1
+  LC_ALL=C awk "$KEY_AWK"'
+    !holds($0) { next }
+    example { public[value($0)] = 1; next }
+    { key = value($0) }
+    END { exit !(key == "" || key in public || key ~ /^django-insecure-/) }
+  ' example=1 "$BACKEND/.env.local.example" example= "$ENV_FILE"
+}
+
+# The api keeps the key it was started with until it is restarted. While that one is public its pid is in
+# $RUN/api.public-key, so a key changed in the file alone (new-secret-key stopped before its restart, or by hand) isn't
+# taken for the api's.
+remember_key() {
+  if key_is_public; then pid_of api >"$RUN/api.public-key"; else rm -f "$RUN/api.public-key"; fi
+}
+api_key_is_public() {
+  alive api && [ -s "$RUN/api.public-key" ] && [ "$(cat "$RUN/api.public-key")" = "$(pid_of api)" ]
+}
+
+# The one line about a public key, at every start and in status until it is changed; nothing about a key of its own.
+# (No "up", "down" or "running" in it: the app reads the lines of status that say one as a service's, core/instances.py.)
+key_line() {
+  local at=""
+  [ "$MODE" = main ] || at=" --instance $N"
+  if key_is_public; then
+    echo "  $(warn "secret key: this app's is public") (the example's, or none): ./stack new-secret-key$at writes a random one and restarts the api; everybody signs in once more"
+  elif api_key_is_public; then
+    echo "  $(warn "secret key: the api still has the public one it was started with") (the file has one of its own): ./stack restart api$at gives it that; everybody signs in once more"
+  fi
+}
+
+# write_key FROM TO: TO is FROM with a random key on its key's line (the last one; added at the end when it has none) and
+# every other line as it is. 0600, and whole or not at all. Runs in step's subshell, whose end removes the unfinished one.
+write_key() {
+  local from=$1 to
+  to=$(readlink -f "$2")   # a linked env file stays a link
+  drop_key_copies "$to"
+  tmp=$(mktemp "$to.new.XXXXXX")   # git ignores backend/.env.local.new.*
+  trap 'rm -f "$tmp"' EXIT
+  { head -c 48 /dev/urandom | base64 | tr '+/' '-_'; } | LC_ALL=C awk "$KEY_AWK"'
+    pass == 0 { new = new $0; next }
+    pass == 1 { if (holds($0)) last = FNR; next }
+    FNR == last { print substr($0, 1, index($0, "=")) new (/\r$/ ? "\r" : ""); next }
+    { print }
+    END { if (length(new) != 64) exit 1; if (!last) print "DJANGO_SECRET_KEY=" new }
+  ' pass=0 - pass=1 "$from" pass=2 "$from" >"$tmp"
+  mv "$tmp" "$to"
+}
+
+# drop_key_copies FILE: what a write_key killed outright (kill -9, which nothing can catch; the PC switched off) left beside
+# FILE, all its secrets in it. Before the next write and at every start; two minutes old, so never one being written.
+drop_key_copies() { find "$(dirname "$1")" -maxdepth 1 -type f -name "$(basename "$1").new.*" -mmin +1 -delete; }
+
 write_main_env() {
+  drop_key_copies "$(readlink -f "$ENV_FILE")"
   if [ ! -f "$ENV_FILE" ]; then
-    cp "$BACKEND/.env.local.example" "$ENV_FILE"
-    log "  created backend/.env.local from the example (review the secrets)"
+    write_key "$BACKEND/.env.local.example" "$ENV_FILE"
+    log "  created backend/.env.local from the example, with a random secret key (review the other values)"
   fi
   if ! grep -qE '^DAGSTER_POSTGRES_DB=' "$ENV_FILE"; then
     printf '\n# Dagster\nDAGSTER_POSTGRES_DB=jsw_dagster\n' >>"$ENV_FILE"
@@ -302,6 +383,7 @@ ADDRESS_COMMENT="# The addresses, rewritten by ./stack at every bootstrap:"
 write_instance_env() {
   [ -x "$PY" ] || { log "  no venv python at $PY"; return 1; }
   mkdir -p "$LOGS" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  drop_key_copies "$ENV_FILE"
   local keys said
   # The new file holds the secrets: removed whatever ends the step (a refusal, an errexit, a
   # signal). Not `local`: the trap runs after the function returns, in step's subshell (the
@@ -440,11 +522,22 @@ make_network() {
   log "  $NET created ($INSTANCE_SUBNET)"
 }
 
-start_postgres() { compose up -d --wait --wait-timeout 60 >&2 && keep_postgres; }
+# start_postgres: a database that runs is left as it is, the same container: Compose would make it anew for any change of
+# its file (the health check of backlog 1076), under the services and their queries. A change reaches it once it has been
+# stopped (./stack stop; the main checkout's: stop --infra). A state that can't be read counts as running.
+start_postgres() {
+  local anew=() state
+  if state=$(compose ps --all --format '{{.State}}' postgres 2>/dev/null); then
+    case $state in '' | created | exited | dead) ;; *) anew=(--no-recreate) ;; esac
+  else
+    anew=(--no-recreate)
+  fi
+  compose up -d --wait --wait-timeout 60 "${anew[@]}" >&2 && keep_postgres
+}
 
 # keep_postgres: Postgres comes back with Docker (a system upgrade restarts it), unless it was stopped on purpose
-# (./stack stop): Docker's unless-stopped. Set on the container, which goes on running, never in a compose file: that
-# change would have the next start make the container anew under the services. The main checkout's also gives it to each
+# (./stack stop): Docker's unless-stopped. Set on the container, which goes on running, never in a compose file: one that
+# runs wouldn't get it (start_postgres). The main checkout's also gives it to each
 # running instance's, whose own ./stack may be older. A container it can't be set on works as before: said, not a failure.
 keep_postgres() {
   local ours="$NAME_PREFIX(-i[0-9]+)?" found
@@ -479,7 +572,7 @@ copy_main_db() {
     log "  present (the instance's own, kept until teardown)"
     return 0
   fi
-  main_compose exec -T postgres pg_isready -U jsw -d jsw >/dev/null 2>&1 || {
+  main_compose exec -T postgres pg_isready -h 127.0.0.1 -U jsw -d jsw >/dev/null 2>&1 || {
     log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
     return 1
   }
@@ -587,7 +680,7 @@ start_svc() {
     return 1
   fi
   case $name in
-    api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" ;;
+    api) launch api "$SERVER" "$PY" manage.py runserver "$BIND:$API_PORT" && remember_key ;;
     # The same api on the LAN address (JSW-45): another runserver of the same code, at the same port.
     api-lan) launch api-lan "$SERVER" "$PY" manage.py runserver "$(addr_port "$LAN" "$API_PORT")" ;;
     dagster)
@@ -684,7 +777,7 @@ remove_network() {
 }
 
 remove_files() {
-  rm -rf -- "$ENV_FILE" "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
+  rm -rf -- "$ENV_FILE" "$ENV_FILE".new.* "$RUN" "$DAGSTER_HOME_DIR" "$H/instances" "$H/runs"
   rm -f -- "$H/owner"   # last: N is free again
   log "  removed (logs kept in $LOGS)"
 }
@@ -763,6 +856,8 @@ bootstrap() {
 }
 
 start() {
+  [ "$MODE" = main ] || own_instance   # another checkout's instance is refused before a word about its key
+  key_line >&2   # before anything can stop this: with an empty key the api answers nothing, and the wait for it ends here
   bootstrap
   load_env
   [ "$MODE" = main ] || step "Check the instance's name" check_name
@@ -833,8 +928,29 @@ restart() {
   # An update restarts what changed, by the new ./stack: so it reaches the containers of a PC that already runs the app.
   step "Keep Postgres across Docker's restarts" keep_postgres
   for s in $which; do stop_service "$s"; done
+  # Here too, before anything can stop it: so the update that first brings this says it (the older ./stack's, which restarts
+  # Dagster with this one). An update from here on says it itself, once, at its end.
+  if [ -n "${JSW_KEY_SAID:-}" ]; then unset JSW_KEY_SAID; else key_line >&2; fi
   for s in $which; do step "Start $s" start_svc "$s"; done
   for s in $which; do step "Wait for $s" wait_svc "$s"; done
+}
+
+# new_secret_key: its one line in the env file, then the api (and its LAN listener) started again on it. Dagster and the
+# frontend sign nothing.
+new_secret_key() {
+  [ "$MODE" = main ] || refuse_others new-secret-key
+  [ -f "$ENV_FILE" ] || refuse "there is no $ENV_FILE yet: ./stack start makes it, with a random secret key"
+  if alive api && key_is_public; then remember_key; fi   # one that an older ./stack started: until its restart, below
+  step "Write a random secret key" write_key "$ENV_FILE" "$ENV_FILE"
+  log "  written: $ENV_FILE (that line alone)"
+  if alive api || alive api-lan; then
+    restart api
+    log "everybody signs in once more; agents' tokens go on"
+  elif port_up "$BIND" "$API_PORT"; then
+    log "$(warn "the api runs outside ./stack"): it takes the new key when you restart it"
+  else
+    log "the api isn't running: it starts with the new key"
+  fi
 }
 
 logs() {
@@ -897,6 +1013,7 @@ status() {
   infra_lines
   echo "$(b Services)"
   for s in $(services); do svc_line "$s" || rc=1; done
+  key_line
   if [ "$MODE" = main ]; then
     echo "$(b "LAN bind") (JSW_LAN_BIND, JSW-45)"
     if [ -n "$LAN" ]; then
@@ -980,7 +1097,7 @@ update_busy() {
   said=${said#busy: }; echo "${said#unknown: }"   # what runs, as the contract's busy line names it
   return $rc
 }
-update_restart() { ( restart "$1" ) >/dev/null; }
+update_restart() { ( JSW_KEY_SAID=1; restart "$1" ) >/dev/null; }
 
 # --- the command line -------------------------------------------------------------------------------
 
@@ -1000,7 +1117,7 @@ main() {
     esac
   done
   case $verb in
-    status | start | stop | teardown | bootstrap | restart | logs | autostart) ;;
+    status | start | stop | teardown | bootstrap | restart | logs | new-secret-key | autostart) ;;
     clone | discard | update)
       INSTANCE=$instance   # stack.d/main.sh refuses these with --instance
       check_ranges         # a bad resources.conf is refused before anything is touched (stack contract 4)
@@ -1011,7 +1128,9 @@ main() {
       main_only update   # refused before anything is recorded
       set +e
       recorded_update "$RUN/last-update" main_verb update "${args[@]}"
-      exit $? ;;
+      kind=$?
+      key_line >&2
+      exit "$kind" ;;
     *) usage; exit 2 ;;
   esac
   [ -z "$kind" ] || [ "$instance" = auto ] || refuse "--kind goes only with --instance auto"
@@ -1027,6 +1146,7 @@ main() {
             || refuse "this is the main checkout: an instance runs from another checkout"
           instance=$(auto_instance "$kind" "$ROOT") || exit $? ;;
         status) echo "instance: none"; exit 1 ;;
+        new-secret-key) refuse "this checkout holds no instance: the one ./stack start --instance auto makes has a random secret key" ;;
         *) log "this checkout holds no instance: nothing to $verb"; exit 0 ;;
       esac
     fi
@@ -1053,6 +1173,7 @@ main() {
     bootstrap) bootstrap ;;
     restart) restart "${args[0]:-}" "$force" ;;
     logs) logs "${args[0]:-}" ;;
+    new-secret-key) new_secret_key ;;
     autostart) autostart "${args[0]:-}" ;;
   esac
 }
