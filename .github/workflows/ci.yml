@@ -94,7 +94,12 @@ jobs:
       - name: pytest
         working-directory: backend/server
         # Not -q: the header's "database:" line names the vendor and the server's version. -rs lists skips.
-        run: ../../venv/bin/pytest -rs
+        run: ../../venv/bin/pytest -rs --durations=60
+      - name: (measuring, goes out again) how often Postgres waited for the disk, and what one wait costs
+        if: always()
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U jsw -c "select wal_sync, wal_write from pg_stat_wal"
+          docker exec ${{ job.services.postgres.id }} pg_test_fsync -s 1 | head -12
 
   pipeline:
     name: pipeline (tests, dagster definitions validate)
