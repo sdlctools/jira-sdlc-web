@@ -498,11 +498,22 @@ make_network() {
   log "  $NET created ($INSTANCE_SUBNET)"
 }
 
-start_postgres() { compose up -d --wait --wait-timeout 60 >&2 && keep_postgres; }
+# start_postgres: a database that runs is left as it is, the same container: Compose would make it anew for any change of
+# its file (the health check of backlog 1076), under the services and their queries. A change reaches it once it has been
+# stopped (./stack stop; the main checkout's: stop --infra). A state that can't be read counts as running.
+start_postgres() {
+  local anew=() state
+  if state=$(compose ps --all --format '{{.State}}' postgres 2>/dev/null); then
+    case $state in '' | created | exited | dead) ;; *) anew=(--no-recreate) ;; esac
+  else
+    anew=(--no-recreate)
+  fi
+  compose up -d --wait --wait-timeout 60 "${anew[@]}" >&2 && keep_postgres
+}
 
 # keep_postgres: Postgres comes back with Docker (a system upgrade restarts it), unless it was stopped on purpose
-# (./stack stop): Docker's unless-stopped. Set on the container, which goes on running, never in a compose file: that
-# change would have the next start make the container anew under the services. The main checkout's also gives it to each
+# (./stack stop): Docker's unless-stopped. Set on the container, which goes on running, never in a compose file: one that
+# runs wouldn't get it (start_postgres). The main checkout's also gives it to each
 # running instance's, whose own ./stack may be older. A container it can't be set on works as before: said, not a failure.
 keep_postgres() {
   local ours="$NAME_PREFIX(-i[0-9]+)?" found
@@ -537,7 +548,7 @@ copy_main_db() {
     log "  present (the instance's own, kept until teardown)"
     return 0
   fi
-  main_compose exec -T postgres pg_isready -U jsw -d jsw >/dev/null 2>&1 || {
+  main_compose exec -T postgres pg_isready -h 127.0.0.1 -U jsw -d jsw >/dev/null 2>&1 || {
     log "  the main checkout's Postgres isn't running: start it there ($MAIN/stack start), then retry"
     return 1
   }

@@ -1,14 +1,19 @@
-"""Postgres comes back when Docker restarts, unless it was stopped on purpose: ``./stack start`` and ``restart`` (which an
-update runs) set the running container's restart policy. The real functions, sourced; Docker is a fake that records."""
+"""The app's Postgres and ``./stack``: it comes back when Docker restarts, unless it was stopped on purpose (``start`` and
+``restart``, which an update runs, set the running container's restart policy); a new one is ready only once its real server
+answers; and ``start`` never makes one that runs anew (backlog 1076). The real functions, sourced; Docker is a fake that
+records."""
 
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
-STACK = Path(__file__).resolve().parents[4] / "stack"
+ROOT = Path(__file__).resolve().parents[4]
+STACK = ROOT / "stack"
 RUNNING = "jsw-postgres jsw-i9-postgres jsw-i12-postgres other-postgres jsw-i9-postgres-old"
 SET = "docker update --restart unless-stopped"
+STATE = "compose ps --all --format {{.State}} postgres"
 
 
 def _bash(tmp_path, body: str, running: str = RUNNING) -> tuple[subprocess.CompletedProcess, list[str]]:
@@ -33,7 +38,27 @@ def _bash(tmp_path, body: str, running: str = RUNNING) -> tuple[subprocess.Compl
 def test_the_running_containers_get_the_policy(tmp_path, mode, wanted):
     done, calls = _bash(tmp_path, f"{mode}; compose() {{ echo \"compose $*\" >>{tmp_path}/calls; }}; start_postgres")
     assert done.returncode == 0, done.stderr
-    assert calls == ["compose up -d --wait --wait-timeout 60", "docker ps --format {{.Names}}", f"{SET} {wanted}"]
+    assert calls == [STATE, "compose up -d --wait --wait-timeout 60", "docker ps --format {{.Names}}", f"{SET} {wanted}"]
+
+
+@pytest.mark.parametrize(("state", "anew"), [
+    ("echo running", False), ("echo restarting", False), ("echo paused", False),
+    ("echo something new", False), ("return 1", False),  # what isn't known to have stopped is left as it is
+    (":", True), ("echo exited", True), ("echo created", True), ("echo dead", True),
+])
+def test_start_never_makes_a_running_database_anew(tmp_path, state, anew):
+    """Compose would, for any change of its file: the health check's own change reaches a database that runs."""
+    done, calls = _bash(tmp_path, f"""
+        MODE=main; compose() {{ echo "compose $*" >>{tmp_path}/calls; [ "$1" != ps ] || {state}; }}; start_postgres""")
+    assert done.returncode == 0, done.stderr
+    assert calls[:2] == [STATE, "compose up -d --wait --wait-timeout 60" + ("" if anew else " --no-recreate")]
+
+
+@pytest.mark.parametrize("path", ["ops/docker-compose.yml", "stack.d/compose.instance.yml", ".github/workflows/ci.yml", "stack"])
+def test_every_check_asks_over_tcp(path):
+    """The image's temporary server, which sets a new volume up and is then stopped, answers on the socket only."""
+    checks = re.findall(r"pg_isready[^\"\n]*", re.sub(r"(?m)^\s*#.*$", "", (ROOT / path).read_text()))
+    assert checks and all("-h 127.0.0.1" in check for check in checks), checks
 
 
 @pytest.mark.parametrize("mode", ["MODE=main", "MODE=instance NAME=jsw-i9"])

@@ -31,7 +31,7 @@ refuse another existing checkout's N too, and a verb without `--instance` is ref
 
 | Service | Runs | Main checkout | Instance N | Ready when |
 | -- | -- | -- | -- | -- |
-| postgres | `postgres:17` in Docker | `jsw-postgres`, 127.0.0.1:53190 | `jsw-i<N>-postgres`, 10.231.N.20:5432 on `jsw-net-i<N>`, no host port | compose healthcheck `pg_isready` |
+| postgres | `postgres:17` in Docker | `jsw-postgres`, 127.0.0.1:53190 | `jsw-i<N>-postgres`, 10.231.N.20:5432 on `jsw-net-i<N>`, no host port | compose healthcheck `pg_isready -h 127.0.0.1 -U jsw -d jsw`: over TCP, which the image's temporary server of a new volume doesn't answer |
 | api | `venv/bin/python manage.py runserver 127.0.0.1:<port>` | 127.0.0.1:8590 | `i<N>.localhost:<23000 + 4(N-1)>` | `GET /status/health/` → 200 |
 | dagster | `venv/bin/dagster dev -m pipeline.definitions -h 127.0.0.1 -p <port>` | 127.0.0.1:8690 | `i<N>.localhost:<api + 1>` | `GET /server_info` answers |
 | frontend | `yarn dev` (Vite, `JSW_BIND_HOST`, `JSW_FRONTEND_PORT`, `JSW_API_ORIGIN`) | 127.0.0.1:8790 | `i<N>.localhost:<api + 2>` | `GET /` → 200 |
