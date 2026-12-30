@@ -60,6 +60,9 @@ export default function RunStopped({ run, why, acts, off, blocked = "", message,
   return (
     <InlineAlert severity="warning" testId={testId}>
       {why ?? <StoppedWhy run={run} testId={`${testId}-why`} />}
+      {way !== null && way.from === run.id && run.status !== "done" && (
+        <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>
+      )}
       {acts && way !== null && way.how !== "start" && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}
       {acts && goes && way.how === "resume" && (
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap", mt: 1.5 }}>

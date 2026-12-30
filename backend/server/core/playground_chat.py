@@ -72,7 +72,7 @@ from datetime import timezone as dt_timezone
 from django.urls import reverse
 from django.utils import timezone
 
-from . import context_limit, files, go_on, instance_guard, liveness, profiles, run_limits, run_subagents
+from . import context_limit, files, go_on, instance_guard, liveness, profiles, run_again, run_limits, run_subagents
 from .models import Instance, Run, RunAsk, StoredFile
 
 MESSAGE_MAX = 16000  # setup_runs.NOTE_MAX: a turn's message is its run's note
@@ -358,9 +358,10 @@ def rules(run: Run, subagents: str = "") -> str:
 
 
 def prompt(run: Run) -> str:
-    """A turn's prompt: what the app must tell it first (``notes``), its message as it was written, then
-    where each picture sent with it is."""
-    message, pictures, first = run.note.rstrip(), list(run.files.all()), notes(run)
+    """A turn's prompt: what the app must tell it first (that the last one was stopped, then ``notes``), its message as it
+    was written, then where each picture sent with it is."""
+    stop = run_again.turn_note(run.revises)
+    message, pictures, first = run.note.rstrip(), list(run.files.all()), (f"{stop}\n\n" if stop else "") + notes(run)
     if not pictures:
         return f"{first}{message}\n"
     sent = "a picture" if len(pictures) == 1 else f"{len(pictures)} pictures"

@@ -7,8 +7,8 @@ measured it: a subagent at work is another conversation, and the run is told whe
 **The usage limit** (JSW-177). A session it refused has stopped, but its process stays while a command it had started in the
 background still runs: for minutes, or hours. Once ``LIMIT_BEATS`` beats in a row see the stop (``run_activity.LimitWatch``;
 the second leaves time for a process that is just ending by itself), the beat answers False and the worker ends the process,
-that command with it, ``limited`` saying why. The run then ends as any that stopped on the limit, and its resume says that its
-background commands were ended (``core.run_again``).
+which ends that command (``core.worker_proc`` says which it doesn't), ``limited`` saying why. The run then ends as any that
+stopped on the limit.
 
 **Its time**: one ``run.over_time`` once it worked longer than its kind's minutes, a card's wait not counted (``held``, the
 seconds the worker says it was held, kept as ``Run.held_s``). It says how long, what the run does or waits for, and whether it

@@ -2718,6 +2718,7 @@ const en = {
         kept: "Its conversation is kept, so it can go on from where it stopped.",
         limitRaised: "Its context limit was raised since, so it can go on.",
         passedOver: "It ended before it began, so it changed nothing: run {{id}} is what goes on.",
+        background: "A command it had running in the background may still run, above all one it had detached, such as a server.",
         continues: "Carries on run {{id}}",
         said: "Said with it: {{note}}",
       },

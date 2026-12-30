@@ -13,11 +13,12 @@ Whether it has a conversation to go on with is ``core.go_on``'s to say, as for e
 
 **What its session is told** (``resume_note``, ``lost_note``; the user's own resume says the same, ``setup_runs.queue_resume``, and
 Continue after any other stop, ``continue_note``, JSW-177): the truth about its stop, when and by whom; that the commands it had
-running in the background ended with it; and each of its subagents that stopped with it and hasn't finished since
+running in the background may still run (which do can't be known here: ``core.worker_proc``, *What it doesn't reach*); and each of its subagents that stopped with it and hasn't finished since
 (``core.run_subagents``), by its description and its id. Claude Code resumes none by itself, but SendMessage to its id does: its conversation goes on, a
 command cut off in the middle included, and one started by another subagent too. It answers "could not be resumed" once the
 transcript is gone, so the note says what to do then. With no such subagent the note is its first lines alone. What the person
-adds comes last, in their own words (``with_message``).
+adds comes last, in their own words (``with_message``). A chat's next message after a turn that stopped is a new one, not asked to
+go on: it is told of the stop alone (``turn_note``).
 """
 
 from __future__ import annotations
@@ -34,7 +35,9 @@ LOST_NOTE = "Your run stopped when the app lost it (a restart, or its worker die
 CANCELLED_NOTE = "Your run was stopped at {at}: {by} cancelled it. Continue where you stopped."
 FAILED_NOTE = "Your run ended at {at} before its work was done: {why}. Continue where you stopped."
 FULL_NOTE = "Your run stopped at {at} at its context limit, which was raised since; continue where you stopped."
-BACKGROUND = "Commands you had running in the background ended with it: start again those you still need."
+TURN_NOTE = "Your last turn was stopped at {at}: {why}."
+BACKGROUND = ("Commands you had running in the background may have ended with it or may still run, above all one you had detached: "
+              "look before you start any of them again.")
 SAID = "The person who continues it says:"
 WHY_MAX = 300
 # What a session is told of its subagents (``subagents_request``): which, then what to do with them.
@@ -136,6 +139,17 @@ def continue_note(run: Run) -> str:
         why = one_line(before.error, WHY_MAX).rstrip(".") or "no reason was recorded"
         said = _note(FAILED_NOTE.format(at=_at(before, now), why=why), cut_off)
     return with_message(said, run.note)
+
+
+def turn_note(before: Run | None) -> str:
+    """What a chat's next message says first when the turn it follows, ``before``, stopped short; "" when it finished."""
+    if before is None or before.status == "done":
+        return ""
+    why = (f"{cancelled_by(before) or 'someone'} cancelled it" if before.status == "cancelled" else
+           "it met the usage limit" if before.outcome == "limit_stopped" else
+           "the app lost it (a restart, or its worker died)" if liveness.was_lost(before) else
+           one_line(before.error, WHY_MAX).rstrip(".") or "no reason was recorded")
+    return _note(TURN_NOTE.format(at=_at(before, before.created), why=why), "")
 
 
 def again(run: Run, now: datetime) -> Again | str | None:

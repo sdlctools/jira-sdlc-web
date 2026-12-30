@@ -152,6 +152,7 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
       {passed && resets !== null
         ? t("setup.runs.limit.bodyReset", { window: windowName, when: when(resets) })
         : t("setup.runs.limit.body", { window: windowName })}
+      <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>
       {canResume && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}
     </InlineAlert>
   );

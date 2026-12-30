@@ -18,7 +18,7 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_watch, setup_runs, usage_limit, worker_proc
+from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_again, run_watch, setup_runs, usage_limit, worker_proc
 from core.models import BacklogItem, Event, InstanceOp, Landing, Resolution, Run
 from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
@@ -458,7 +458,7 @@ def test_a_process_that_outlives_the_limit_is_ended_and_resume_now_makes_one_run
     assert worker_proc._is_gone(process["pid"]) and worker_proc._is_gone(int(fake.child.read_text()))
     fake.mode("ok")
     on = queue_resume(run, by="s", resume_now=True)
-    assert "Commands you had running in the background ended with it: start again those you still need." in on.note
+    assert run_again.BACKGROUND in on.note
     run_setup(on.pk)
     on.refresh_from_db()
     argv = fake.started()[-1]["argv"]

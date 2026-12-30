@@ -16,6 +16,13 @@ refuses everything else (see each docstring).
 **A process is known by its number and its start** (JSW-177): the kernel gives a number out again once its process is
 gone, and never with the same start (``started``). A group is ended by both, each member through a handle on the process
 itself (``_signal_group``), so a number that names somebody else's process by now is never hit.
+
+**What it doesn't reach** (JSW-177, seen with Claude Code 2.1.358): claude starts each command in a session of its own, so none is in
+the run's group. Told to end (SIGTERM), claude ends those it still holds, in the background or its subagents', within a couple of
+seconds. Two kinds live on: one that was detached (``setsid``, ``nohup … &``), and any of them when claude doesn't leave in time and the
+SIGKILL ends it. They are left alone: what marks them as the run's (``JSW_RUN`` and the session's id in their environment) marks as
+well what must outlive it, the services of an instance that a run started (``./stack start``). So the session that goes on, and the
+page, say that such a command may still run (``core.run_again.BACKGROUND``).
 """
 
 import logging
