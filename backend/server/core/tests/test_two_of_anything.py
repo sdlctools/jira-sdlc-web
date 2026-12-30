@@ -18,8 +18,8 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 
-from core import instance_ops, jobs, landing, liveness, merge_screen, run_watch, setup_runs, usage_limit, worker_proc
-from core.models import Event, InstanceOp, Landing, Resolution, Run
+from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_watch, setup_runs, usage_limit, worker_proc
+from core.models import BacklogItem, Event, InstanceOp, Landing, Resolution, Run
 from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
 from core.tests.test_jobs import GONE, agent, end, proposed_and_run
@@ -103,7 +103,7 @@ def at_once(*acts) -> list:
         try:
             barrier.wait(20)
             said[i] = call()
-        except (RunRefused, jobs.JobRefused) as exc:
+        except (RunRefused, jobs.JobRefused, backlog.BacklogRefused) as exc:
             said[i] = str(exc)
         finally:
             connection.close()
@@ -562,6 +562,40 @@ def test_two_starts_of_one_run_make_one_process(project, instance, fake):  # noq
     assert late == {"run": run.pk, "skipped": "not queued"}
     run.refresh_from_db()
     assert run.status == "done" and len(fake.started()) == 1 and len(finishes(run)) == 1
+
+
+# --- a request's items --------------------------------------------------------------------------------------------------------
+
+
+def _request(project, *titles):  # noqa: F811
+    items = [backlog.triage(backlog.add(project, {"title": title}, by="s"), by="s") for title in titles]
+    return backlog.make_request(project, [i.pk for i in items], title="R", by="s"), items
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypatch):  # noqa: F811
+    """One of the two gets it, never both, and the other is told who has it."""
+    for _ in range(4):  # whichever comes first
+        req, items = _request(project, "A", "B")
+        fake.mode("ok")
+        req = backlog.plan(req, by="s")
+        run_setup(req.run_id)
+        Run.objects.filter(pk=req.run_id).update(status="cancelled", error="cancelled by ada", issue_keys=[])
+        backlog.BacklogRequest.objects.filter(pk=req.pk).update(status="failed", error="cancelled by ada")
+        BacklogItem.objects.filter(pk__in=[i.pk for i in items]).update(status="triaged", request=None)
+        said = at_once(lambda: queue_resume(Run.objects.get(pk=req.run_id), by="s"),
+                       lambda: backlog.make_request(project, [items[1].pk], title="Other", by="s"))
+        req.refresh_from_db()
+        held = BacklogItem.objects.get(pk=items[1].pk)
+        if isinstance(said[0], Run):
+            assert req.status == "planning" and held.request_id == req.pk and f"request {req.pk}" in str(said[1])
+            cancel_run(said[0], by="s")
+        else:
+            other = said[1]
+            assert req.status == "failed" and held.request_id == other.pk
+            assert f"item {held.pk}" in said[0] and f"request {other.pk}" in said[0]
+            assert BacklogItem.objects.get(pk=items[0].pk).status == "triaged"  # nothing half taken
+            backlog.discard_request(other, by="s")
 
 
 # --- the rule is asked again at the start -------------------------------------------------------------------------------------

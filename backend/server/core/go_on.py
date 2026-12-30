@@ -125,11 +125,16 @@ def line(run: Run) -> list[Run]:
     return list(rows)
 
 
+def counts(run: Run) -> bool:
+    """Whether ``run``'s end says anything: it is under way, it finished, or it had a conversation. Else it is passed over."""
+    return liveness.is_busy(run) or run.status == "done" or session_made(run)
+
+
 def stands(run: Run | None) -> Run | None:
-    """The run whose end counts where ``run`` is the last asked for: ``run`` itself, or, when it ended without ever having had
-    a conversation, the nearest one it went on from that has; ``run`` when none does."""
+    """The run whose end counts where ``run`` is the last asked for: ``run`` itself, or, when it is passed over, the nearest
+    one it went on from that isn't; ``run`` when there is none."""
     one = run
-    while one is not None and one.status != "done" and not liveness.is_busy(one) and not session_made(one):
+    while one is not None and not counts(one):
         one = one.revises
     return one or run
 
@@ -202,7 +207,13 @@ def _refused(run: Run, rows: list[Run], found: Run | None) -> str:
     if deleted(found):
         return f"Claude Code has deleted the conversation of run {found.pk} from the disk: start again"
     fresh = {"fresh": "start a new chat"} if run.kind == CHAT else {}
-    return context_limit.refusal(found, anyway=True, **fresh)
+    if reason := context_limit.refusal(found, anyway=True, **fresh):
+        return reason
+    if run.kind == PLAN:  # its backlog request comes back with it, unless one of its items is somebody else's by now
+        from .backlog import kept_from
+
+        return kept_from(found)
+    return ""
 
 
 def answer(run: Run, rows: list[Run] | None = None) -> GoOn | None:

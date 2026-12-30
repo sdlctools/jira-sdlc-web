@@ -262,11 +262,10 @@ def request_of(project: Project, key: str) -> BacklogRequest | None:
                 .order_by("-created", "-pk")):
         found = set(req.issue_keys or [])
         if req.status == "planning" and req.run_id:
-            from .backlog import newest_run
+            from .backlog import made
+            from .go_on import plan
 
-            current = newest_run(req.run)
-            if current is not None and current.keys_kept_at is not None:
-                found |= set(current.issue_keys or [])
+            found |= set(made(plan(req.run)))
         if found & keys:
             return req
     return None

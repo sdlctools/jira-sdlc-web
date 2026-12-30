@@ -70,7 +70,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import asks, worker_proc
+from . import worker_proc  # and the asks where they are used: they lead to the jobs, which read this module
 from .events import emit
 from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck, StoryAction
 
@@ -244,6 +244,7 @@ def kill(run: Run) -> bool:
 
 
 def _finish_run(pk: int) -> str | None:
+    from . import asks
     from .setup_runs import event, run_dir
 
     with transaction.atomic():
@@ -392,6 +393,7 @@ def fail_copied_live() -> dict[str, int]:
     beating the main database. ``{model name: rows}``."""
     from django.db import connection
 
+    from . import asks
     from .setup_runs import event
 
     now, done, events = timezone.now(), {}, []
@@ -484,6 +486,7 @@ def sweep(project: Project) -> dict:
 
     A lost op may have left its instance other than the row says (a start that got halfway): the
     project's instances are read again. A refresh asked for and never run is dropped (``refresh_lost``)."""
+    from . import asks
     from .instances import request_refresh
 
     found = {

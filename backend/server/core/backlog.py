@@ -38,28 +38,37 @@ user's text, no items, made and planned in one transaction (a refusal leaves non
 **A request's run ends** (``run_ended``, from ``setup_runs.after_run`` once its keys are kept, from a cancel or a
 run that broke; ``advance``, from the liveness sweep each minute, for a run that ended where nothing told the
 backlog). Reads only read (JSW-68): a list or a request's detail shows a request planning until one of those moves
-it. The request follows its run's revision chain, the newest run that revises it: an assigner that asked a question
+it. The request follows its plan, the first run and each that went on from it (``go_on.plan``), and stands where the last of
+them that counts left it (``go_on.counts``: one that was cancelled, or failed, before it had a conversation changes nothing):
+an assigner that asked a question
 ends ``done`` with no Assignment report and no issue created, and the human's reply is a revision. **Its keys are
-Jira's** (JSW-128): the issues the assigner's account created in the run's window (``setup_runs.keep_made``), with or
-without the report's line, which only says on the run whether it was there (its ``outcome``). So:
+Jira's** (JSW-128): the issues the assigner's account created in each run's own window (``setup_runs.keep_made``), with or
+without the report's line, which only says on the run whether it was there (its ``outcome``); **the request's are all its
+runs'** (JSW-177, ``made``: a run that made two and stopped, then went on and made a third, planned three). So:
 
-| its newest run | the request |
+| that run | the request |
 | -- | -- |
 | live | stays ``planning`` |
-| ``done``, its issues not read from Jira yet | stays ``planning`` |
+| stopped on the usage limit | stays ``planning``: its resume plans on |
+| ended, the issues of one of its runs not read from Jira yet | stays ``planning`` |
 | ``done`` with issues created (``planned``, or ``unmarked``: no report line) | ``planned`` with the keys; each item ``planned`` with them |
 | ``done`` without the Assignment report and with no issue (``asked``) | stays ``planning``: the assigner waits for a reply (``waiting``) |
 | ``done`` with the report and no issue (``no_issues``) | ``failed``: "the assigner created no issues"; the items ``triaged`` |
-| ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"); the items ``triaged`` |
+| ``failed`` / ``cancelled`` | ``failed`` with its error (or "cancelled"), naming the issues made already; the items ``triaged`` |
 
-A done run moves its request only once its keys are read from Jira (``Run.keys_kept_at``): normally at its end, in the
+**A failed request whose planning run goes on is planning again** (JSW-177, ``goes_on``), and takes its items back in the same
+transaction; when one of them is in another request by now, or gone from the list otherwise, nothing goes on, and the refusal
+says which (``kept_from``, which the run's ``go_on`` says beforehand).
+
+A run moves its request only once its keys are read from Jira (``Run.keys_kept_at``): normally at its end, in the
 same save as its status (``setup_runs.read_made``, JSW-144), so ``after_run`` moves the request before its syncs; when
 Jira didn't answer then, by ``setup_runs.keep_made`` in ``after_run``, after the syncs, and the sweep in between leaves
 the request planning. A run whose ``after_run`` never ran, or couldn't read Jira, has its keys read by ``advance`` after
-``KEYS_GRACE`` (each sweep until Jira answers); whichever keeps them first wins, the other leaves them. ``jsw run relink``
+``KEYS_GRACE`` (each sweep until Jira answers), one whose end nobody read (lost, or it broke) at once; whichever keeps them
+first wins, the other leaves them. ``jsw run relink``
 (``setup_runs.relink``) reads them again. Each request moves once, under its row's lock (``_move``). ``stop`` ends a planning request whose assigner waits for a
-reply nobody will give: ``failed``, its items ``triaged``, and the run's question closed (``Run.reply_closed``: no reply
-from anywhere after it).
+reply nobody will give, or stopped on the usage limit and nobody wants it to go on: ``failed``, its items ``triaged``, and
+the run closed (``Run.reply_closed``: it goes on from nowhere after that).
 
 Every change emits its event through ``core.events.emit``, last in its transaction, with its actor (``by``):
 ``backlog_item.<added|edited|triaged|merged|rejected|reopened|in_request|returned|planned>`` and
@@ -78,7 +87,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.db.models import Count, Q
 
-from . import teams
+from . import go_on, liveness, teams
 from .events import emit
 from .models import BacklogItem, BacklogRequest, BacklogRequestItem, Event, JiraIssue, Project, Run
 
@@ -623,53 +632,59 @@ def plan_prompt(project: Project, text, *, by: str, epic=None, profile=None, tea
 # --- a request's run ends -------------------------------------------------------------------------
 
 
-def newest_run(run: Run | None) -> Run | None:
-    """The newest run of ``run``'s revision chain: the reply that answers the assigner's question, and the one that
-    answers its next."""
-    seen = set()
-    while run is not None and run.pk not in seen:
-        seen.add(run.pk)
-        nxt = run.revisions.order_by("-created", "-pk").first()
-        if nxt is None:
-            break
-        run = nxt
-    return run
+def _stands(rows: list[Run]) -> Run | None:
+    """The run of a plan that says where its request stands: the last that counts, else the first of all, which never ran."""
+    return next((run for run in reversed(rows) if go_on.counts(run)), rows[0] if rows else None)
 
 
-def run_live(run: Run) -> bool:
-    return run.finished is None and run.status in ("queued", "running", "cancelled")
+def made(rows: list[Run]) -> list[str]:
+    """The issues of a whole plan, each run's own, in the order they were made."""
+    return list(dict.fromkeys(key for run in rows for key in run.issue_keys or []))
 
 
-def waiting_for_reply(run: Run | None) -> bool:
-    """The assigner ended its run with a question: done with no Assignment report and, read from Jira, no issue created
-    (JSW-128: a report without its line that created issues planned them). The human's reply is a revision of it."""
+def _unread(run: Run) -> bool:
+    """A run that ended and could have made issues, which nobody has read from Jira yet."""
+    return run.keys_kept_at is None and not liveness.is_busy(run) and go_on.counts(run)
+
+
+def waiting_for_reply(rows: list[Run]) -> bool:
+    """The assigner ended its last run with a question: done with no Assignment report and, read from Jira, no issue created
+    in the whole plan (JSW-128: a report without its line that created issues planned them). The human's reply is a
+    revision of it."""
     from .setup_runs import ASSIGNMENT_MARKER
 
-    return (run is not None and run.status == "done" and run.marker != ASSIGNMENT_MARKER
-            and run.keys_kept_at is not None and not run.issue_keys)
+    run = _stands(rows)
+    return (run is not None and run.status == "done" and run.marker != ASSIGNMENT_MARKER and not made(rows)
+            and not any(_unread(one) for one in rows))
 
 
-def _outcome(run: Run | None) -> tuple[str, list[str], str] | None:
-    """What a planning request becomes: ``(status, keys, error)``; None while it stays planning."""
-    from .setup_runs import ASSIGNMENT_MARKER
+def _on_the_limit(rows: list[Run]) -> bool:
+    run = _stands(rows)
+    return run is not None and not liveness.is_busy(run) and run.outcome == "limit_stopped"
 
+
+def _outcome(rows: list[Run]) -> tuple[str, list[str], str] | None:
+    """What a planning request becomes, by its plan's runs: ``(status, keys, error)``; None while it stays planning."""
+    run = _stands(rows)
     if run is None:
         return "failed", [], "its assigner run is gone"
-    if run_live(run):
-        return None
-    if run.outcome == "limit_stopped":
-        return None  # stopped on the usage limit (JSW-47): an interruption; its resume (a revision) plans on
+    if any(liveness.is_busy(one) for one in rows) or _on_the_limit(rows):
+        return None  # under way, or an interruption (JSW-47): its resume plans on
+    if any(_unread(one) for one in rows):
+        return None  # after_run (or the catch-up) reads them first
+    keys = made(rows)
     if run.status == "done":
-        if run.keys_kept_at is None:
-            return None  # its issues aren't read from Jira yet: after_run (or the catch-up) reads them first
-        if run.issue_keys:
-            return "planned", list(run.issue_keys), ""  # with the report's line or without it (JSW-128)
-        if run.marker != ASSIGNMENT_MARKER:
+        if keys:
+            return "planned", keys, ""  # with the report's line or without it (JSW-128)
+        if waiting_for_reply(rows):
             return None  # no issue and no report: it asked, the reply is a revision
         return "failed", [], "the assigner created no issues"
-    if run.status == "cancelled":
-        return "failed", [], run.error or "cancelled"
-    return "failed", [], run.error or f"its assigner run {run.pk} failed"
+    why = run.error or ("cancelled" if run.status == "cancelled" else f"its assigner run {run.pk} failed")
+    return "failed", keys, _with_made(why, keys)
+
+
+def _with_made(why: str, keys: list[str]) -> str:
+    return f"{why} (issues it made already: {', '.join(keys)})" if keys else why
 
 
 def _move(req_pk: int, *, by: str = "") -> BacklogRequest | None:
@@ -678,8 +693,8 @@ def _move(req_pk: int, *, by: str = "") -> BacklogRequest | None:
         req = BacklogRequest.objects.select_for_update().filter(pk=req_pk).first()
         if req is None or req.status != "planning":
             return None
-        current = newest_run(req.run) if req.run_id else None
-        found = _outcome(current)
+        rows = go_on.plan(req.run) if req.run_id else []
+        found = _outcome(rows)
         if found is None:
             return None
         status, keys, error = found
@@ -693,8 +708,8 @@ def _move(req_pk: int, *, by: str = "") -> BacklogRequest | None:
         req.status, req.issue_keys, req.error = status, keys, error[:2000]
         req.save()
         actor = by or "assigner"
-        emit(f"backlog_request.{status}", req, {"by": actor, "run": current.pk if current else None,
-                                                **({"keys": keys} if keys else {"error": req.error})})
+        emit(f"backlog_request.{status}", req, {"by": actor, "run": rows[-1].pk if rows else None,
+                                                **({"keys": keys} if keys else {}), **({"error": req.error} if error else {})})
         for item in items:
             if status == "planned":
                 _emit_item("planned", item, actor, request=req.pk, keys=keys)
@@ -731,9 +746,10 @@ def run_ended(run: Run) -> None:
 
 
 def _catch_up(req_pk: int) -> BacklogRequest | None:
-    """One planning request moved on, if its run has ended. A done run whose issues ``after_run`` never read from Jira
-    (the app went down between the two, or Jira didn't answer) has them read here once it has been finished for
-    ``KEYS_GRACE``: before that, ``after_run`` may still be reading. ``keep_made`` keeps them once: an ``after_run``
+    """One planning request moved on, if its run has ended. Each of its plan's runs whose issues ``after_run`` never read from
+    Jira (the app went down between the two, or Jira didn't answer) has them read here once it has been finished for
+    ``KEYS_GRACE``: before that, ``after_run`` may still be reading; one whose end nobody read at all (``Run.usage``, which
+    every end keeps: it was lost, or broke) at once. ``keep_made`` keeps them once: an ``after_run``
     that ends after this leaves them as they are (JSW-128)."""
     from django.utils import timezone
 
@@ -742,11 +758,13 @@ def _catch_up(req_pk: int) -> BacklogRequest | None:
     req = BacklogRequest.objects.filter(pk=req_pk, status="planning").select_related("run").first()
     if req is None:
         return None
-    run = newest_run(req.run) if req.run_id else None
-    if (run is not None and run.status == "done" and run.keys_kept_at is None
-            and run.finished is not None and timezone.now() - run.finished > KEYS_GRACE):
-        log.info("backlog: run %s ended %s ago with its issues unread: reading them", run.pk, KEYS_GRACE)
-        keep_made(run)
+    for run in go_on.plan(req.run) if req.run_id else []:
+        if not _unread(run) or run.finished is None:
+            continue
+        nobody_reads = run.status != "done" and not run.usage
+        if nobody_reads or timezone.now() - run.finished > KEYS_GRACE:
+            log.info("backlog: run %s ended with its issues unread: reading them", run.pk)
+            keep_made(run)
     return _move(req_pk)
 
 
@@ -759,19 +777,71 @@ def advance(project: Project) -> int:
     return moved
 
 
+def _items_back(req: BacklogRequest, *, lock: bool = False) -> tuple[list[BacklogItem], str]:
+    """A failed request's items, in its order, and why it can't have them back ("" when it can)."""
+    ids = list(req.entries.values_list("item_id", flat=True))
+    rows = BacklogItem.objects.select_for_update() if lock else BacklogItem.objects
+    found = {item.pk: item for item in rows.filter(pk__in=ids).order_by("pk")}
+    for item in found.values():
+        if item.request_id == req.pk:  # taken back already, in the transaction that asks
+            continue
+        if item.request_id is not None:
+            return [], (f"item {item.pk} ({item.title}) of its backlog request {req.pk} is in request {item.request_id} by now: "
+                        "take it out of that one first, or plan a new request")
+        if item.status != "triaged":
+            return [], (f"item {item.pk} ({item.title}) of its backlog request {req.pk} is {item.get_status_display()} by now: "
+                        "plan a new request")
+    return [found[pk] for pk in ids if pk in found], ""
+
+
+def kept_from(run: Run) -> str:
+    """Why ``run``, a planning run, can't go on because of its backlog request ("" when it can)."""
+    req = request_of(run)
+    return _items_back(req)[1] if req is not None and req.status == "failed" else ""
+
+
+def goes_on(run: Run, queue, *, by: str) -> Run:
+    """The run that ``queue`` queues to go on with ``run``, a planning run; the backlog request it plans, when that had failed
+    with it, is planning again, its items taken back in the same transaction (JSW-177): all of it, or nothing."""
+    req = request_of(run)
+    if req is None or req.status != "failed":
+        return queue()
+    with transaction.atomic():
+        req = _lock_request(req)
+        if req.status != "failed":
+            return queue()
+        items, reason = _items_back(req, lock=True)
+        if reason:
+            raise BacklogRefused(reason)
+        for item in items:
+            _take(req, item, by)
+        queued = queue()
+        req.status, req.error, req.issue_keys = "planning", "", []
+        req.save()
+        emit("backlog_request.planning", req, {"by": by, "run": queued.pk, "team": req.team.name if req.team else None,
+                                               "again": True})
+        for item in items:
+            _emit_item("in_request", item, by, request=req.pk)
+    return queued
+
+
+def can_stop(rows: list[Run]) -> bool:
+    return waiting_for_reply(rows) or _on_the_limit(rows)
+
+
 def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
-    """End a planning request whose assigner waits for a reply nobody will give: failed, its items triaged again. A
-    request whose run is live is stopped by cancelling the run."""
+    """End a planning request whose assigner waits for a reply nobody will give, or stopped on the usage limit and isn't
+    wanted to go on: failed, its items triaged again. A request whose run is live is stopped by cancelling the run."""
     by = _by(by)
     req = BacklogRequest.objects.get(pk=req.pk)
     if req.status != "planning":
         raise BacklogRefused(f"request {req.pk} is {req.status}: only a planning request is stopped")
-    newest = newest_run(req.run)
-    if not waiting_for_reply(newest):
-        if newest is not None and newest.status == "done" and newest.keys_kept_at is None:
-            raise BacklogRefused(f"request {req.pk}'s assigner run {newest.pk} ended, and its issues aren't read from "
-                                 "Jira yet: read it again in a minute")
-        raise BacklogRefused(f"request {req.pk}'s assigner run is still going: cancel the run instead")
+    rows = go_on.plan(req.run)
+    if not can_stop(rows):
+        if (busy := next((one for one in reversed(rows) if liveness.is_busy(one)), None)) is not None:
+            raise BacklogRefused(f"request {req.pk}'s assigner run {busy.pk} is still going: cancel the run instead")
+        raise BacklogRefused(f"request {req.pk}'s assigner run {rows[-1].pk} ended, and its issues aren't read from "
+                             "Jira yet: read it again in a minute")
     from . import asks
 
     with transaction.atomic():
@@ -779,17 +849,21 @@ def stop(req: BacklogRequest, *, by: str) -> BacklogRequest:
         # The project's lock, as a reply's queue_run takes it: a reply queued meanwhile, or one after this, is decided
         # against what this transaction leaves (the run's question closed).
         Project.objects.select_for_update().filter(pk=req.project_id).first()
-        waiting = newest_run(req.run)
-        if req.status != "planning" or not waiting_for_reply(waiting):
+        rows = go_on.plan(req.run)
+        if req.status != "planning" or not can_stop(rows):
             raise BacklogRefused(f"request {req.pk} has moved on: read it again")
+        waiting, keys, asked = _stands(rows), made(rows), waiting_for_reply(rows)
         items = list(BacklogItem.objects.select_for_update().filter(request=req))
         for item in items:
             _return(item)
-        req.status, req.error = "failed", f"stopped by {by} while the assigner waited for a reply"
+        req.status, req.issue_keys = "failed", keys
+        req.error = _with_made(f"stopped by {by} while the assigner waited for a reply" if asked else
+                               f"stopped by {by} after its planning run had stopped on the usage limit", keys)
         req.save()
-        # Its question can't be answered now, from here or the Setup tab: a reply would plan issues no request records.
-        Run.objects.filter(pk=waiting.pk).update(
-            reply_closed=f"backlog request {req.pk} stopped waiting for this reply ({by})"[:300])
+        # It goes on from nowhere now, neither here nor from the Setup tab: that would plan issues no request records.
+        Run.objects.filter(pk=waiting.pk).update(reply_closed=(
+            f"backlog request {req.pk} stopped waiting for this reply ({by})" if asked else
+            f"backlog request {req.pk}, which it planned, was stopped ({by})")[:300])
         asks.expire_for_run(waiting.pk, "its backlog request stopped waiting")
         emit("backlog_request.failed", req, {"by": by, "error": req.error, "stopped": True})
         for item in items:
@@ -874,7 +948,8 @@ def _run_brief(run: Run | None) -> dict | None:
 
 
 def request_payload(req: BacklogRequest, *, detail: bool = False) -> dict:
-    current = newest_run(req.run) if req.run_id else None
+    rows = go_on.plan(req.run) if req.run_id else []
+    current = rows[-1] if rows else None
     entries = req.entries.select_related("item").order_by("position")
     out = {
         "id": req.pk, "project": req.project.slug, "title": req.title, "text": req.text, "text_max": _request_max(),
@@ -882,7 +957,8 @@ def request_payload(req: BacklogRequest, *, detail: bool = False) -> dict:
         "items": [{"id": e.item_id, "title": e.item.title, "status": e.item.status, "position": e.position}
                   for e in entries],
         "run": req.run_id, "current_run": current.pk if current else None,
-        "waiting_for_reply": req.status == "planning" and waiting_for_reply(current),
+        "waiting_for_reply": req.status == "planning" and waiting_for_reply(rows),
+        "can_stop": req.status == "planning" and can_stop(rows),  # JSW-177: nobody has to go on with it
         "issue_keys": req.issue_keys, "issues": issues(req.project_id, req.issue_keys), "error": req.error,
         "by": req.by, "created": req.created, "updated": req.updated,
         # JSW-61: the team its runs take their profiles from (null: the station's default team, else the built-in), and

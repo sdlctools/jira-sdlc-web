@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone as dt_timezone
 
-from . import context_limit, run_subagents
+from . import context_limit, go_on, liveness, run_subagents
 from .models import Run
 from .subagents import one_line
 from .usage_limit import limit_hold
@@ -122,8 +122,6 @@ def cancelled_by(run: Run) -> str:
 def continue_note(run: Run) -> str:
     """What ``run`` tells the session of the one it carries on, which stopped short: how that ended, read as this one starts,
     then its own note, the person's message."""
-    from . import liveness
-
     before = run.revises
     now, cut_off = before.finished or run.created, subagents_request(run_subagents.to_resume(before))
     if before.outcome == "limit_stopped":
@@ -142,8 +140,6 @@ def continue_note(run: Run) -> str:
 
 def again(run: Run, now: datetime) -> Again | str | None:
     """What carries ``run`` on; a text, why it stopped mechanically and can't go on; None when it wasn't mechanical."""
-    from . import go_on, liveness  # here: liveness reads the jobs, which read this module
-
     session = go_on.session_made(run)
     if run.outcome == "limit_stopped":
         # Not before the reset, while the window is closed: the user's word (JSW-65) or a later run may have opened it.

@@ -387,7 +387,7 @@ def test_only_a_limit_stop_is_resumed_and_the_api_says_why(project, fake, monkey
 def test_a_limit_stopped_assigner_keeps_its_backlog_request_planning(project):  # noqa: F811
     run = Run.objects.create(project=project, kind="assigner", status="failed", outcome="limit_stopped",
                              finished=timezone.now(), session_id="s")
-    assert backlog._outcome(run) is None
-    run.outcome = ""
-    assert backlog._outcome(run)[0] == "failed"
+    assert backlog._outcome([run]) is None
+    run.outcome, run.keys_kept_at = "", timezone.now()
+    assert backlog._outcome([run])[0] == "failed"
 

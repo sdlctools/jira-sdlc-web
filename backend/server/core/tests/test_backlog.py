@@ -508,7 +508,7 @@ def test_a_read_before_after_run_keeps_the_keys_leaves_it_planning(project, fake
     def read_in_the_gap(_project):  # after_run's Jira sync: the run is done, its keys not read yet
         run = Run.objects.get(pk=req.run_id)
         assert (run.status, run.issue_keys, run.keys_kept_at) == ("done", [], None)
-        assert backlog.waiting_for_reply(run) is False
+        assert backlog.waiting_for_reply([run]) is False
         seen.append(staff.get(f"{REQUESTS}{req.pk}/").json()["status"])
         seen.append(backlog.list_items(project)["counts"]["planned"])
         liveness.sweep(project)
@@ -753,6 +753,171 @@ def test_a_prompts_request_is_planned_at_its_runs_end_before_after_runs_syncs(pr
     assert Event.objects.get(type="run.finished").payload["outcome"] == "planned"
 
 
+# --- a planning run that stopped and goes on (JSW-177) ------------------------------------------------------------------------
+
+
+STOPPED = {
+    "limit": {"status": "failed", "outcome": "limit_stopped", "error": "stopped on the usage limit"},
+    "cancelled": {"status": "cancelled", "outcome": "", "error": "cancelled by ada"},
+    "failed": {"status": "failed", "outcome": "", "error": "exit 3: boom"},
+}
+
+
+def ends(run: Run, how: str | None, world, keys=()) -> Run:
+    """``run`` made ``keys`` and ended: ``how`` it stopped, or by itself. Its end reads what it made, however it ended."""
+    world.keys = list(keys)
+    with pytest.MonkeyPatch.context() as patch:
+        real = backlog.run_ended
+        if how is not None:  # what its process did is the fake CLI's; how it stopped is put on the row before its request hears
+            def heard(one):
+                Run.objects.filter(pk=one.pk).update(**STOPPED[how])
+                real(Run.objects.get(pk=one.pk))
+            patch.setattr(backlog, "run_ended", heard)
+        setup_runs.run_setup(run.pk)
+    return Run.objects.get(pk=run.pk)
+
+
+def standing(req: BacklogRequest) -> tuple:
+    req.refresh_from_db()
+    return req.status, req.issue_keys, sorted({i.status for i in BacklogItem.objects.filter(entries__request=req)})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("how", ["limit", "cancelled", "failed"])
+def test_a_request_has_the_issues_of_its_whole_plan(project, fake_claude, monkeypatch, synced, world, how):  # noqa: F811
+    """Backlog 451: two made, stopped, went on, a third: three. Each run's own, whichever way it stopped."""
+    req, _items = plan_one(project, monkeypatch, "assigner")
+    first = ends(req.run, how, world, ["APP-12", "APP-13"])
+    if how == "limit":
+        assert standing(req) == ("planning", [], ["in_request"])
+    else:  # it ended with its run, naming what was made already
+        assert standing(req) == ("failed", ["APP-12", "APP-13"], ["triaged"])
+        assert req.error == f"{STOPPED[how]['error']} (issues it made already: APP-12, APP-13)"
+        [event] = Event.objects.filter(type="backlog_request.failed")
+        assert (event.payload["keys"], event.payload["error"]) == (["APP-12", "APP-13"], req.error)
+    on = setup_runs.queue_resume(first, by="s")
+    assert standing(req) == ("planning", [], ["in_request"]) and req.error == ""
+    ends(on, None, world, ["APP-14"])
+    assert standing(req) == ("planned", ["APP-12", "APP-13", "APP-14"], ["planned"])
+    assert {tuple(i.issue_keys) for i in BacklogItem.objects.all()} == {("APP-12", "APP-13", "APP-14")}
+    assert Event.objects.filter(type="backlog_request.planned").get().payload["keys"] == ["APP-12", "APP-13", "APP-14"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["assigner", "assigner_asks"])
+def test_a_continuation_that_made_none_keeps_those_from_before(project, fake_claude, monkeypatch, synced, world, mode):  # noqa: F811
+    """Its report, or a last word that isn't one: neither "created no issues" nor a question, judged on the whole plan."""
+    req, _items = plan_one(project, monkeypatch, mode)
+    first = ends(req.run, "limit", world, ["APP-12", "APP-13"])
+    ends(setup_runs.queue_resume(first, by="s"), None, world)
+    assert standing(req) == ("planned", ["APP-12", "APP-13"], ["planned"])
+
+
+@pytest.mark.django_db
+def test_a_plan_of_two_runs_that_made_none_is_judged_as_one(project, fake_claude, monkeypatch, synced, world):  # noqa: F811
+    req, _items = plan_one(project, monkeypatch, "assigner")
+    ends(setup_runs.queue_resume(ends(req.run, "limit", world), by="s"), None, world)
+    assert standing(req)[0] == "failed" and req.error == "the assigner created no issues"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("how", "stood"), [("limit", "planning"), ("cancelled", "failed")])
+@pytest.mark.parametrize("never", ["cancelled", "failed"])
+def test_a_continuation_that_never_started_leaves_the_request_where_it_stood(  # noqa: F811
+        project, fake_claude, monkeypatch, synced, world, staff, how, stood, never):
+    req, _items = plan_one(project, monkeypatch, "assigner")
+    first = ends(req.run, how, world, ["APP-12"])
+    before = standing(req)
+    assert before[0] == stood
+    on = setup_runs.queue_resume(first, by="s")
+    if never == "cancelled":
+        setup_runs.cancel_run(on, by="ben")
+    else:
+        setup_runs.never_started(on.pk, starts=3, why="no space left on device")
+    liveness.sweep(project)
+    assert standing(req) == before
+    shown = staff.get(f"{REQUESTS}{req.pk}/").json()
+    assert (shown["current_run"], shown["can_stop"]) == (on.pk, how == "limit")
+    assert shown["run_detail"]["go_on"] == {"from": first.pk, "how": "resume" if how == "limit" else "continue", "refused": ""}
+
+
+@pytest.mark.django_db
+def test_issues_not_read_yet_are_read_first(project, fake_claude, monkeypatch, synced, world):  # noqa: F811
+    """A run the app lost: nobody read what it made. Its request waits for Jira, then ends with them; and a run that broke
+    before Claude said a word made nothing, so nothing is waited for."""
+    req, _items = plan_one(project, monkeypatch, "assigner")
+    with monkeypatch.context() as patch:
+        patch.setattr(setup_runs, "_end", lambda *a, **kw: {})
+        setup_runs.run_setup(req.run_id)
+    down = {"now": True}
+
+    def jira(run):
+        if down["now"]:
+            raise RuntimeError("timeout")
+        return ["APP-12"]
+
+    world.keys = jira
+    Run.objects.filter(pk=req.run_id).update(status="failed", error="lost: its process is gone", finished=timezone.now())
+    liveness.sweep(project)
+    assert standing(req)[0] == "planning"
+    down["now"] = False
+    liveness.sweep(project)
+    assert standing(req) == ("failed", ["APP-12"], ["triaged"]) and "issues it made already: APP-12" in req.error
+
+    other = backlog.plan(backlog.make_request(project, [i.pk for i in _items], title="Again", by="s"), by="s")
+    down["now"] = True
+    with monkeypatch.context() as patch:
+        patch.setattr(setup_runs, "command", lambda *a: 1 / 0)
+        setup_runs.run_setup(other.run_id)
+    assert standing(other)[0] == "failed"
+
+
+@pytest.mark.django_db
+def test_a_cancelled_plan_that_goes_on_has_its_items_again_or_says_who_has_one(  # noqa: F811
+        project, fake_claude, monkeypatch, synced, world, staff):
+    req, items = plan_one(project, monkeypatch, "assigner")
+    run = ends(req.run, "cancelled", world)
+    assert standing(req) == ("failed", [], ["triaged"])
+    other = backlog.make_request(project, [items[1].pk], title="Other", by="s")
+    said = (f"item {items[1].pk} (Finding 1) of its backlog request {req.pk} is in request {other.pk} by now: take it out of "
+            "that one first, or plan a new request")
+    assert setup_runs.payload(run)["go_on"]["refused"] == said  # beforehand, on the page and in jsw
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", {}, format="json")
+    assert (r.status_code, r.json()["error"]) == (400, said)
+    assert standing(req)[0] == "failed" and Run.objects.count() == 1
+    assert BacklogItem.objects.get(pk=items[0].pk).status == "triaged"
+
+    backlog.discard_request(other, by="s")
+    backlog.reject(BacklogItem.objects.get(pk=items[1].pk), reason="no", by="s")
+    assert f"item {items[1].pk} (Finding 1) of its backlog request {req.pk} is rejected by now" in \
+        setup_runs.payload(run)["go_on"]["refused"]
+    BacklogItem.objects.filter(pk=items[1].pk).update(status="triaged")
+    r = staff.post(f"/api/v1/projects/app/runs/{run.pk}/resume/", {}, format="json")
+    assert r.status_code == 201
+    assert standing(req) == ("planning", [], ["in_request"])
+    again = Event.objects.filter(type="backlog_request.planning", subject_id=req.pk).order_by("-id").first()
+    assert (again.payload["run"], again.payload["again"], again.payload["by"]) == (r.json()["id"], True, "s")
+    assert [i.pk for i in BacklogItem.objects.filter(request=req).order_by("pk")] == [i.pk for i in items]
+
+
+@pytest.mark.django_db
+def test_a_request_whose_run_stopped_on_the_limit_can_be_stopped(project, fake_claude, monkeypatch, synced, world, staff):  # noqa: F811
+    req, _items = plan_one(project, monkeypatch, "assigner")
+    run = ends(req.run, "limit", world, ["APP-12"])
+    shown = staff.get(f"{REQUESTS}{req.pk}/").json()
+    assert (shown["can_stop"], shown["waiting_for_reply"]) == (True, False)
+    resumed = setup_runs.queue_resume(run, by="s")
+    assert f"assigner run {resumed.pk} is still going: cancel the run instead" in staff.post(f"{REQUESTS}{req.pk}/stop/").json()["error"]
+    setup_runs.cancel_run(resumed, by="s")
+    stopped = staff.post(f"{REQUESTS}{req.pk}/stop/").json()
+    assert (stopped["status"], stopped["issue_keys"]) == ("failed", ["APP-12"])
+    assert stopped["error"] == ("stopped by s after its planning run had stopped on the usage limit (issues it made already: "
+                                "APP-12)")
+    assert standing(req)[2] == ["triaged"]
+    assert setup_runs.payload(Run.objects.get(pk=run.pk))["go_on"]["refused"] == \
+        f"backlog request {req.pk}, which it planned, was stopped (s)"
+
+
 # --- the command's output, which sessions parse -------------------------------------------------
 
 ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "source", "by", "added_by_user", "run",
@@ -760,7 +925,7 @@ ITEM_KEYS = ["id", "project", "title", "what", "why", "urgency", "impact", "sour
              "updated", "epic", "added_by", "tags"]
 ITEM_DETAIL_KEYS = [*ITEM_KEYS, "merged_into_item", "merged_items", "requests", "history"]
 REQUEST_KEYS = ["id", "project", "title", "text", "text_max", "status", "items", "run", "current_run",
-                "waiting_for_reply", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",
+                "waiting_for_reply", "can_stop", "issue_keys", "issues", "error", "by", "created", "updated", "team", "team_changes",
                 "epic"]
 
 

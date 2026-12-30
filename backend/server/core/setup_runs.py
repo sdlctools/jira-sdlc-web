@@ -565,7 +565,18 @@ def _queue_from(found: Run, *, by: str, note: str, agent, anyway: bool, little_r
         raise RunRefused(reason)
     if reason := go_on.end_process(found, go_on.line(found)):  # before the project's lock: it can take seconds
         raise RunRefused(reason)
-    return queue_run(found.project, found.kind, by=by, note=note, revises=found, instance=found.instance, agent=agent, **more)
+
+    def queue() -> Run:
+        return queue_run(found.project, found.kind, by=by, note=note, revises=found, instance=found.instance, agent=agent, **more)
+
+    if found.kind != "assigner":
+        return queue()
+    from .backlog import BacklogRefused, goes_on
+
+    try:
+        return goes_on(found, queue, by=by)  # its backlog request comes back with it (JSW-177)
+    except BacklogRefused as exc:
+        raise RunRefused(str(exc)) from None
 
 
 def queue_revision(run: Run, *, by: str, note: str, agent=None, anyway: bool = False, little_room: bool = False) -> Run:
