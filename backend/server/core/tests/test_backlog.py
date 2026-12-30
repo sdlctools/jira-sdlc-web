@@ -823,8 +823,8 @@ def test_a_plan_of_two_runs_that_made_none_is_judged_as_one(project, fake_claude
 @pytest.mark.django_db
 @pytest.mark.parametrize(("how", "stood"), [("limit", "planning"), ("cancelled", "failed")])
 @pytest.mark.parametrize("never", ["cancelled", "failed"])
-def test_a_continuation_that_never_started_leaves_the_request_where_it_stood(  # noqa: F811
-        project, fake_claude, monkeypatch, synced, world, staff, how, stood, never):
+def test_a_continuation_that_never_started_leaves_the_request_where_it_stood(
+        project, fake_claude, monkeypatch, synced, world, staff, how, stood, never):  # noqa: F811 - fixtures
     req, _items = plan_one(project, monkeypatch, "assigner")
     first = ends(req.run, how, world, ["APP-12"])
     before = standing(req)
@@ -873,8 +873,8 @@ def test_issues_not_read_yet_are_read_first(project, fake_claude, monkeypatch, s
 
 
 @pytest.mark.django_db
-def test_a_cancelled_plan_that_goes_on_has_its_items_again_or_says_who_has_one(  # noqa: F811
-        project, fake_claude, monkeypatch, synced, world, staff):
+def test_a_cancelled_plan_that_goes_on_has_its_items_again_or_says_who_has_one(
+        project, fake_claude, monkeypatch, synced, world, staff):  # noqa: F811 - fixtures
     req, items = plan_one(project, monkeypatch, "assigner")
     run = ends(req.run, "cancelled", world)
     assert standing(req) == ("failed", [], ["triaged"])

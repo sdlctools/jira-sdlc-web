@@ -603,8 +603,8 @@ def test_a_request_goes_on_while_another_takes_its_item(project, fake, monkeypat
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("changed", ["retired", "limit", "gone"])
-def test_a_resume_that_waited_for_hours_is_asked_about_again_when_it_starts(  # noqa: F811
-        project, instance, fake, monkeypatch, changed, tmp_path):
+def test_a_resume_that_waited_for_hours_is_asked_about_again_when_it_starts(
+        project, instance, fake, monkeypatch, changed, tmp_path):  # noqa: F811 - fixtures
     run = ended(instance, fake, "limit", limit_resets_at=timezone.now() + timedelta(hours=2))
     on = queue_resume(run, by="s")
     if changed == "retired":

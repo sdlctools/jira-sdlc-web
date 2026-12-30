@@ -39,6 +39,7 @@ vi.mock("../../api/setup", async (importOriginal) => ({
   getConvertRuns: vi.fn(),
   requestConvertRun: vi.fn(),
   reviseRun: vi.fn(),
+  continueRun: vi.fn(),
 }));
 vi.mock("../../api/jobs", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api/jobs")>()), listJobsIn: vi.fn() }));
 vi.mock("../../api/profiles", async (importOriginal) => ({
@@ -661,7 +662,7 @@ describe("Convert to issue (JSW-123)", () => {
     return screen.findByTestId("playground-convert-stopped");
   };
   /** What a conversion queued from here (or a Continue) answers, and what is read from then on. */
-  const queues = (mock: "requestConvertRun" | "reviseRun", run: SetupRun) =>
+  const queues = (mock: "requestConvertRun" | "reviseRun" | "continueRun", run: SetupRun) =>
     vi.mocked(setupApi[mock]).mockImplementation(async () => {
       vi.mocked(setupApi.getConvertRuns).mockResolvedValue({ latest: run, history: [] });
       return run;
@@ -677,7 +678,7 @@ describe("Convert to issue (JSW-123)", () => {
     expect(box).toHaveTextContent(says);
     if (detail === null) expect(within(box).queryByTestId("playground-convert-why-detail")).not.toBeInTheDocument();
     else expect(within(box).getByTestId("playground-convert-why-detail")).toHaveTextContent(detail);
-    expect(within(box).getByRole("textbox", { name: "What did you change?" })).toHaveAttribute("placeholder", "For example: I fixed the GitHub login");
+    expect(within(box).getByRole("textbox", { name: "A message for it (optional)" })).toHaveAttribute("placeholder", "For example: I fixed the GitHub login");
     // The two ways on are the only ones, and the error is said once.
     const panel = screen.getByTestId("playground-convert");
     expect(within(panel).getAllByRole("button").map((b) => b.textContent)).toEqual(["Continue", "Start over"]);
@@ -706,7 +707,7 @@ describe("Convert to issue (JSW-123)", () => {
     queues("reviseRun", live({ id: 41, revises: 40, note: sent }));
     const box = await openStopped(convertRun(ENDED));
     const user = userEvent.setup();
-    if (written !== "") await user.type(within(box).getByRole("textbox", { name: "What did you change?" }), written);
+    if (written !== "") await user.type(within(box).getByRole("textbox", { name: "A message for it (optional)" }), written);
     await user.click(within(box).getByRole("button", { name: "Continue" }));
     expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, sent);
     expect(setupApi.requestConvertRun).not.toHaveBeenCalled();
@@ -720,7 +721,7 @@ describe("Convert to issue (JSW-123)", () => {
     vi.mocked(setupApi.reviseRun).mockRejectedValue(new ApiError(400, "busy", { error: "a playground chat run is running for this worktree (run 60)" }));
     const box = await openStopped(convertRun(ENDED));
     const user = userEvent.setup();
-    const field = within(box).getByRole("textbox", { name: "What did you change?" });
+    const field = within(box).getByRole("textbox", { name: "A message for it (optional)" });
     await user.type(field, "Fixed{Control>}{Enter}{/Control}");
     expect(await screen.findByTestId("playground-convert-refused")).toHaveTextContent("run 60");
     expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed");
@@ -741,9 +742,23 @@ describe("Convert to issue (JSW-123)", () => {
     expect(setupApi.reviseRun).not.toHaveBeenCalled();
   });
 
+  it.each(["", "I fixed the GitHub login"])("continues a conversion that somebody stopped, and says who: written %j (JSW-177)", async (written) => {
+    queues("continueRun", live({ id: 41, revises: 40, continues: true, note: written }));
+    const box = await openStopped(convertRun({ status: "cancelled", error: "cancelled by s", cancelled_by: "s" }));
+    expect(box).toHaveTextContent("Cancelled by s.");
+    expect(screen.queryByTestId("playground-convert-error")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    if (written !== "") await user.type(within(box).getByRole("textbox"), written);
+    await user.click(within(box).getByRole("button", { name: "Continue" }));
+    expect(setupApi.continueRun).toHaveBeenCalledWith("cta", 40, written);  // told how it stopped by the server, not from here
+    expect(setupApi.reviseRun).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Stop the run" })).toBeEnabled();
+  });
+
   it.each([
-    [{ status: "cancelled" as const, error: "cancelled by s" }, "A run that was stopped by hand can't be continued."],
-    [{ status: "failed" as const, session_id: "", error: "no claude on this station" }, "It ended before Claude's session began"],
+    [{ status: "failed" as const, session_id: "", error: "no claude on this station", go_on: { from: null, how: "start" as const, refused: "" } }, "It ended before Claude's session began"],
+    [{ status: "cancelled" as const, cancelled_by: "s", go_on: { from: 40, how: "continue" as const, refused: "Claude Code has deleted the conversation of run 40 from the disk: start again" } },
+      "Claude Code has deleted the conversation of run 40 from the disk: start again"],
   ])("offers only Start over, and says why, when the run can't be continued (%#)", async (over, says) => {
     const box = await openStopped(convertRun({ revisable: false, ...over }));
     expect(within(box).getByTestId("playground-convert-stopped-cant")).toHaveTextContent(says);
@@ -791,7 +806,7 @@ describe("Convert to issue (JSW-123)", () => {
     queues("reviseRun", live({ id: 41, revises: 40, note: "Fixed, go on" }));
     const box = await openStopped(convertRun(ENDED));
     expect(document.documentElement).toHaveAttribute("dir", "rtl");
-    expect(within(box).getByRole("textbox", { name: "מה שיניתם?" })).not.toHaveAttribute("dir");  // empty: its placeholder reads the page's way
+    expect(within(box).getByRole("textbox", { name: "הודעה אליה (לא חובה)" })).not.toHaveAttribute("dir");  // empty: its placeholder reads the page's way
     await userEvent.setup().click(within(box).getByRole("button", { name: "המשך" }));
     expect(setupApi.reviseRun).toHaveBeenCalledWith("cta", 40, "Fixed, go on");
   });

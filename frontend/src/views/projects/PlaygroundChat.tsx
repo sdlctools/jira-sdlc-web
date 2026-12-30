@@ -39,7 +39,7 @@ import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePending
 import { RunActivityLine, RunLimitNotice, RunNotices } from "./RunActivity";
 import { RoomNote } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
-import { isLive, isStopping, useRun } from "./useSetupRun";
+import { isLive, isStopping, told, useRun } from "./useSetupRun";
 import TurnWords from "./TurnWords";
 import UnfinishedSubagents from "./UnfinishedSubagents";
 import { useOpenChat, type OpenChat, type OpenChatRead } from "./useOpenChat";
@@ -529,7 +529,7 @@ function TurnUnfinished({ slug, turn, ask, resumes = false, testId }: { slug: st
     <UnfinishedSubagents
       run={turn}
       chat
-      onAsk={ask === undefined ? undefined : () => askToResumeSubagents(slug, turn.id, turn.room?.state === "little").then(ask.done)}
+      onAsk={ask === undefined ? undefined : () => askToResumeSubagents(slug, turn.id, ...told(turn)).then(ask.done)}
       disabled={ask?.disabled}
       why={ask?.why}
       resumes={resumes}

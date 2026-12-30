@@ -251,7 +251,7 @@ def test_with_little_room_the_press_goes_on_once_it_was_said(playground, staff, 
     """Backlog 1148: it was refused with "or go on anyway", which the button couldn't do."""
     run = _run(playground, kind=kind, **({} if kind == "playground" else {"instance": None}), usage={"context": 850},
                activity={"context": 850, "window": 9000})
-    monkeypatch.setattr("core.run_limits.tokens_for", lambda project, kind: 900)
+    monkeypatch.setattr("core.run_limits.tokens_for", lambda *_: 900)
     _agent(playground, "a1", _at(58).limit(), description="Reader 1")
     r = _press(staff, run)
     assert r.status_code == 400 and "or go on anyway" in r.json()["error"]

@@ -64,7 +64,7 @@ export const isStopping = (run: SetupRun | null) => run !== null && run.status =
 export const isLive = (run: SetupRun | null) => run !== null && (run.status === "queued" || run.status === "running" || isStopping(run));
 /** In a session with little room left (`SetupRun.room`), which the panel says before it is asked, the request says so too:
  * the server refuses it otherwise. */
-const told = (run: SetupRun): ReviseOptions => (run.room?.state === "little" ? { little_room: true } : {});
+export const told = (run: Pick<SetupRun, "room">): [{ little_room: true }?] => (run.room?.state === "little" ? [{ little_room: true }] : []);
 
 /** How a run starts: with the profile picked for it, or null for the project's default. */
 export type RunSource = {
@@ -274,16 +274,20 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
 
   const start = (note: string, profile: number | null = null) => act(() => source.start(note, profile));
 
-  /** Ask for changes. Beside a linked subagent at work only the person's own word goes on (`source.anyway`). */
+  /** What a request to its session says beside the message. Beside a linked subagent at work only the person's own word goes
+   * on (`source.anyway`). */
+  const words = (of: SetupRun): [ReviseOptions?] => (source.anyway ? [{ anyway: true, ...told(of)[0] }] : told(of));
+
+  /** Ask for changes. */
   const revise = async (note: string) => {
     if (run === null) return;
-    await act(() => reviseRun(slug, run.id, note, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
+    await act(() => reviseRun(slug, run.id, note, ...words(run)));
   };
 
   /** Continue a run that stopped, with a message or an empty one (JSW-177). */
   const goOn = async (note: string) => {
     if (run === null) return;
-    await act(() => continueRun(slug, run.id, note, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
+    await act(() => continueRun(slug, run.id, note, ...words(run)));
   };
 
   /**
@@ -291,12 +295,12 @@ export function useRun(slug: string, initial: SetupRun | null, source: RunSource
    * `now` (JSW-65): Resume now; `of` the stopped run (a held resume's `revises`: it is released, not queued twice).
    */
   const resume = async (now = false, of?: number) => {
-    if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now, { ...(source.anyway ? { anyway: true } : {}), ...told(run) }));
+    if (run !== null) await act(() => resumeRun(slug, of ?? run.id, now, ...words(run)));
   };
 
   /** Its session asked to resume its subagents that the usage limit stopped. */
   const resumeSubagents = async () => {
-    if (run !== null) await act(() => askToResumeSubagents(slug, run.id, run.room?.state === "little"));
+    if (run !== null) await act(() => askToResumeSubagents(slug, run.id, ...told(run)));
   };
 
   const cancel = async () => {

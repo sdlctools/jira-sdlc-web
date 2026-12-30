@@ -277,8 +277,8 @@ describe("a project's backlog", () => {
     const run = { id: 30, kind: "assigner", status: "done", note: REQUEST.text, issue_keys: [], revisable: true, revises: null, marker: "",
       requested_by: "s", created: "2026-11-28T11:02:00Z", started: "2026-11-28T11:02:01Z", finished: "2026-11-28T11:04:00Z", session_id: "x",
       exit_code: 0, outcome: "", pr_url: "", cost_usd: null, error: "", waiting: 0, issue_key: "", checkout_path: "", instance: null,
-      landing_review: null, profile: null, model: "", effort: "" } as unknown as BacklogRequestDetail["run_detail"];
-    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning", run: 30, current_run: 30, waiting_for_reply: true, run_detail: run });
+      landing_review: null, profile: null, model: "", effort: "", go_on: { from: 30, how: "changes", refused: "" } } as unknown as BacklogRequestDetail["run_detail"];
+    vi.mocked(backlogApi.getBacklogRequest).mockResolvedValue({ ...REQUEST, status: "planning", run: 30, current_run: 30, waiting_for_reply: true, can_stop: true, run_detail: run });
     vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: run!, asks: [] });
     renderApp("/projects/cta/backlog?request=9");
     const panel = await screen.findByTestId("backlog-request");

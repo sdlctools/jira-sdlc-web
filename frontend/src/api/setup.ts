@@ -556,9 +556,9 @@ export const continueRun = (slug: string, id: number, note: string, options: Rev
   apiRequest<SetupRun>(at(slug, `runs/${id}/resume/`), send("POST", { note, ...options }));
 
 /** Ask a run's session to resume its subagents that the usage limit stopped: a chat's next turn, another run's revision.
- * `littleRoom`: whoever presses was told that little room is left in it. */
-export const askToResumeSubagents = (slug: string, id: number, littleRoom = false) =>
-  apiRequest<SetupRun>(at(slug, `runs/${id}/subagents/resume/`), send("POST", littleRoom ? { little_room: true } : undefined));
+ * `little_room`: whoever presses was told that little room is left in it. */
+export const askToResumeSubagents = (slug: string, id: number, options?: Pick<ReviseOptions, "little_room">) =>
+  apiRequest<SetupRun>(at(slug, `runs/${id}/subagents/resume/`), send("POST", options));
 
 export const cancelRun = (slug: string, id: number) => apiRequest<SetupRun>(at(slug, `runs/${id}/cancel/`), send("POST"));
 
