@@ -13,10 +13,10 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import grants, profiles, qa, setup_runs, timeline
+from core import grants, profiles, qa, resolutions, setup_runs, timeline
 from core.issue_work import issue_work
 from core.landing import latest_worktree_run
-from core.models import Event, QaSetting, Run, WorkerProfile
+from core.models import Event, QaSetting, Resolution, Run, WorkerProfile
 from core.setup_runs import (QA_PROMPT, RESUME_PROMPT, RunRefused, command, prompt, queue_executor, queue_resume,
                              queue_revision, run_setup)
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
@@ -294,6 +294,19 @@ def test_a_review_that_waited_for_hours_is_asked_about_qa_again_as_it_starts(
     assert run_setup(on.pk)["status"] == "failed"
     on.refresh_from_db()
     assert on.error.startswith("QA required for APP-7: ") and on.pid is None
+
+
+@pytest.mark.django_db
+def test_under_qa_required_a_conflicts_own_review_starts_all_the_same(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads):  # noqa: F811
+    """It judges how the conflict was resolved, before anybody can check the merged code: queued, and as it starts."""
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    res = Resolution.objects.create(project=project, instance=instance, issue_key="APP-7", status="reviewing", by="hand",
+                                    worktree_path=instance.worktree_path)
+    assert qa.review_refusal(instance).startswith("QA required for APP-7: ")  # what holds any other review
+    review = resolutions.queue_review(res)
+    monkeypatch.setenv("FAKE_CLAUDE", "ok")
+    assert run_setup(review.pk)["status"] == "done", Run.objects.get(pk=review.pk).error
 
 
 @pytest.mark.django_db
