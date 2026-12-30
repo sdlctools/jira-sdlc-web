@@ -16,6 +16,7 @@ from core.models import Event, Job, JobKind, Project, Run, Team, WindowWord, Wor
 from core.teams import create_team
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
 
+GONE = 4_194_304  # a process that ran and is gone: past the highest number the kernel gives (pid_max)
 PLAN = [{"id": "backend", "title": "Backend", "size": 1200, "brief": "Review core/.", "role": "reviewer"},
         {"id": "frontend", "title": "Frontend", "size": 800, "brief": "Review frontend/src/."},
         {"id": "plugin", "title": "Plugin", "size": "small", "brief": "Review the jsw script."}]
@@ -466,6 +467,27 @@ def test_only_a_later_run_that_made_a_request_proves_the_window_reopened(project
     assert usage_limit.release_window_waits(project) == [waiting.pk]
 
 
+@pytest.mark.django_db
+def test_a_wait_for_a_later_reset_moves_up_to_the_one_that_holds(project):  # noqa: F811
+    """Backlog 113 (JSW-177): an older stop's reset, or the week's, is later than the limit that holds now."""
+    minute, now = timedelta(minutes=1), timezone.now()
+    late, soon = now + timedelta(hours=5), now + timedelta(hours=1)
+    waits = [Run.objects.create(project=project, kind="executor", issue_key=f"APP-{n}", status="queued", not_before=at)
+             for n, at in enumerate((late, soon, now + timedelta(minutes=30), None))]
+    ran(project, timedelta(hours=6), minute, resets=late)
+    ran(project, timedelta(hours=5), minute)  # it opened after that one …
+    ran(project, timedelta(hours=1), minute, resets=soon)  # … and closed again, until sooner
+    assert usage_limit.limit_hold() == (soon, "five_hour")
+    assert usage_limit.release_window_waits(project) == [waits[0].pk]
+    assert [Run.objects.get(pk=r.pk).not_before for r in waits] == [soon, soon, waits[2].not_before, None]
+    [moved] = Event.objects.filter(type="run.released")
+    assert (moved.subject_id, moved.payload["was"], moved.payload["not_before"]) == (waits[0].pk, late.isoformat(), soon.isoformat())
+    assert "opens before that" in moved.payload["why"]
+    assert usage_limit.release_window_waits(project) == []  # once
+    ran(project, timedelta(minutes=30), minute)  # and when it opens, all go
+    assert sorted(usage_limit.release_window_waits(project)) == [r.pk for r in waits[:3]]
+
+
 # --- Resume now (JSW-65) ----------------------------------------------------------------------------------------------
 
 
@@ -530,7 +552,7 @@ def test_resume_now_releases_the_held_resume_and_nodes_and_a_later_stop_brings_t
     held = agent(job, "frontend")  # not started yet: queued behind the hold
     assert (held_resume.not_before, held.not_before) == (resets, resets)
     # Without --now a job's run is resumed after the reset, as any run; its resume is queued already.
-    with pytest.raises(setup_runs.RunRefused, match="already queued for the reset; --now resumes now"):
+    with pytest.raises(setup_runs.RunRefused, match="already queued for the reset: Resume now"):
         setup_runs.queue_resume(stopped, by="s")
     assert setup_runs.queue_resume(stopped, by="admin", resume_now=True).pk == held_resume.pk  # released, not a second
     for run in (held_resume, held):
@@ -598,11 +620,11 @@ def test_a_lost_run_resumes_once_then_stops_and_retry_carries_it_on(project, sta
     jobs.start_agent(job, "backend", by="m")
     first = agent(job, "backend")
     lost = liveness.LOST_RUNNING + "no heartbeat for 45 s"
-    end(first, status="failed", session_id="sess-a", error=lost)
+    end(first, status="failed", session_id="sess-a", pid=GONE, error=lost)
     again = agent(job, "backend")
     assert (again.pk != first.pk, again.lost_resume, again.revises_id) == (True, True, first.pk)
     assert setup_runs.prompt(again).startswith("Your run stopped when the app lost it")
-    end(again, status="failed", error=lost)
+    end(again, status="failed", session_id="sess-a", pid=GONE, error=lost)
     job.refresh_from_db()
     assert job.state == "stopped" and "lost again" in job.stop_reason and job.stop_run_id == again.pk
     retried = staff.post(f"/api/v1/jobs/{job.pk}/retry/", {}, format="json")
@@ -626,7 +648,7 @@ def test_the_works_own_failure_stops_the_job_and_wakes_whoever_drives(project): 
 def test_the_liveness_sweep_resumes_a_lost_job_run_after_a_restart(project):  # noqa: F811
     job = job_of(project)
     plan = step(job, "plan")
-    Run.objects.filter(pk=plan.pk).update(status="running", session_id="sess-p", started=timezone.now() - timedelta(hours=1),
+    Run.objects.filter(pk=plan.pk).update(status="running", session_id="sess-p", pid=GONE, started=timezone.now() - timedelta(hours=1),
                                           heartbeat_at=timezone.now() - timedelta(minutes=5))
     found = liveness.sweep(project)
     assert found["runs"] == [plan.pk] and found["jobs"] == [job.pk]
@@ -772,7 +794,7 @@ def test_cancel_cancels_the_job_and_its_live_runs(project, staff):  # noqa: F811
 def test_a_jobs_run_is_not_revised_or_resumed_by_hand(project):  # noqa: F811
     job = job_of(project)
     run = end(step(job, "plan"), status="failed", error="x", session_id="s1")
-    with pytest.raises(setup_runs.RunRefused, match="move with the job"):
+    with pytest.raises(setup_runs.RunRefused, match=f"run {run.pk} is job {job.pk}'s, which goes on as one: its page has Retry and Resume"):
         setup_runs.queue_revision(run, by="s", note="again")
     with pytest.raises(setup_runs.RunRefused, match="queued by its job"):
         setup_runs.queue_run(project, "agent", by="s")

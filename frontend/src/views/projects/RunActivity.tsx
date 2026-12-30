@@ -10,6 +10,9 @@ import type { RunActivity, SetupRun } from "../../api/setup";
 import { InlineAlert, StateBadge } from "../../design-system/components/feedback";
 import { compactNumber } from "../../lib/workspace/format";
 import { useNow } from "../shared/useNow";
+import { mayStillRun } from "./goOn";
+import { RoomNote } from "./RunContextLimit";
+import { useLongAgo } from "./useLongAgo";
 import { limitLabel, overTime, QUIET_TICK_MS, quietMinutes, scheduledFor } from "./runActivityState";
 
 function useFormats() {
@@ -127,6 +130,7 @@ type LimitProps = {
 export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: LimitProps) {
   const { t, when } = useFormats();
   const now = useNow(QUIET_TICK_MS);
+  const [press, longAgo] = useLongAgo(run, testId);
   if (run.outcome !== "limit_stopped") return null;
   const resets = run.limit?.resets_at ?? null;
   const passed = resets === null || new Date(resets).getTime() <= now;
@@ -140,17 +144,20 @@ export function RunLimitNotice({ run, canResume, disabled, onResume, testId }: L
       action={canResume ? (
         <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
           <Box component="span" title={t("setup.runs.limit.resumeHelp")}>
-            <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={() => onResume(false)} disabled={disabled} sx={{ textAlign: "start" }} data-testid={`${testId}-resume`}>
+            <Button size="small" color="inherit" startIcon={<PlayArrowRoundedIcon />} onClick={() => press(() => onResume(false))} disabled={disabled} sx={{ textAlign: "start" }} data-testid={`${testId}-resume`}>
               {passed ? t("setup.runs.limit.resumeNow") : t("setup.runs.limit.resume")}
             </Button>
           </Box>
-          {!passed && <ResumeNowButton disabled={disabled} onClick={() => onResume(true)} testId={`${testId}-resume-now`} />}
+          {!passed && <ResumeNowButton disabled={disabled} onClick={() => press(() => onResume(true))} testId={`${testId}-resume-now`} />}
         </Stack>
       ) : undefined}
     >
       {passed && resets !== null
         ? t("setup.runs.limit.bodyReset", { window: windowName, when: when(resets) })
         : t("setup.runs.limit.body", { window: windowName })}
+      {mayStillRun(run, now) && <Box sx={{ mt: 0.5 }} data-testid={`${testId}-background`}>{t("setup.runs.goOn.background")}</Box>}
+      {longAgo}
+      {canResume && <Box sx={{ mt: 1, "&:empty": { display: "none" } }}><RoomNote room={run.room} testId={`${testId}-room`} /></Box>}
     </InlineAlert>
   );
 }

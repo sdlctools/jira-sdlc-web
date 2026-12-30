@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -233,7 +234,7 @@ EXPECTED = {
     "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
     "gh": GH,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
-    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "backlog-tags", "run-show", "relink",
+    "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "backlog-tags", "run-show", "run-cancel", "run-resume", "relink",
                 "machine", "login-request", "lead-threads"},
     "repos-merge": set(MERGE), "user-entry": set(ENTRY),
     "qa-plan-line": {"plan", "plan-in-markdown", "none", "last-counts", "near-miss", "owed"},
@@ -1304,6 +1305,59 @@ def test_jsw_api_run_show(tmp_path, client):
     answer = client.get(route.split()[1].replace("<id>", str(run.pk))).json()
     assert all(key.lstrip(".") in answer for key in reads.split()[1:])
     assert answer["unfinished_subagents"] == [{"id": "a1", "description": "Reader 1", "state": "limit", "parent": ""}]
+    assert set(answer["go_on"]) == {"from", "how", "refused"}
+
+
+def _jsw(api, case: str, project, run, bodies: dict):
+    """What a verb calls, one route after another, as the contract has it, each answer holding every key jsw reads: the
+    answers by their route. ``bodies``: what is sent to the routes that take something, only keys the contract names."""
+    answers, url, sends = {}, "", set()
+    lines = [line for line in cases("jsw-api")[case].stdout.splitlines() if line]
+    for i, line in enumerate(lines):
+        word, _, rest = line.partition(" ")
+        if word in ("GET", "POST"):
+            method, route = word, rest
+            url = rest.replace("<id>", str(run.pk)).replace("<slug>", project.slug).replace("<KEY>", run.issue_key)
+            sends = set()
+        elif word == "sends":
+            sends = {key.lstrip(".") for key in rest.split()}
+        elif word == "reads":
+            body = bodies.get(route, {})
+            assert set(body) == sends, (route, "every key the contract names is tried")
+            response = api.post(url, body, format="json") if method == "POST" else api.get(url)
+            assert response.status_code in (200, 201), (url, response.json())
+            answers[route] = response.json()
+            for path in rest.split():
+                value = answers[route]
+                for key in path.replace("[0]", ".0").strip(".").split("."):
+                    value = value[int(key)] if key == "0" else value[key]
+    return answers
+
+
+@pytest.mark.django_db
+def test_jsw_api_run_cancel_and_run_resume(tmp_path):
+    """JSW-177: ``run cancel`` and ``run resume``, by a session with the ``run`` scope on the issue: recorded under its name."""
+    from core.models import Event, Instance, Project
+    from core.tests.test_agents import client, token_for
+
+    project = Project.objects.create(slug="app", name="App", repo_path=str(tmp_path), jira_key="APP")
+    row = Instance.objects.create(project=project, worktree_path=str(tmp_path), branch="feature/APP-7-a", issue_key="APP-7",
+                                  state="running", checked_at=timezone.now())
+    run = Run.objects.create(project=project, kind="executor", status="running", issue_key="APP-7", instance=row,
+                             checkout_path=str(tmp_path), session_id="s1", pid=4_194_304, started=timezone.now(),
+                             heartbeat_at=timezone.now())
+    token, session = token_for(scopes=["read", "run"], lane=["APP-7"])
+    api = client(token)
+    cancelled = _jsw(api, "run-cancel", project, run, {})["/api/v1/projects/<slug>/runs/<id>/cancel/"]
+    assert (cancelled["status"], cancelled["finished"], cancelled["error"]) == ("cancelled", None, f"cancelled by {session.label} for s")
+    assert Event.objects.get(type="run.cancelled").payload["by"] == f"{session.label} for s"
+    Run.objects.filter(pk=run.pk).update(finished=timezone.now() - timedelta(days=2, hours=1))
+    old = _jsw(api, "run-show", project, run, {})["/api/v1/runs/<id>/"]["ended_long_ago"]  # what `run resume` says of it
+    assert (old["days"], old["issue_done"], old["request_failed"]) == (2, "", None) and old["ended"].endswith("Z")
+    route = "/api/v1/projects/<slug>/runs/<id>/resume/"
+    answers = _jsw(api, "run-resume", project, run, {route: {"now": False, "note": "The port is 5432.", "anyway": True}})
+    assert answers["/api/v1/issues/<KEY>/work/"]["runs"]["executor"][0]["go_on"] == {"from": run.pk, "how": "continue", "refused": ""}
+    assert (answers[route]["revises"], answers[route]["note"], answers[route]["status"]) == (run.pk, "The port is 5432.", "queued")
 
 
 @pytest.mark.django_db

@@ -7,16 +7,17 @@ evidence is its ``qa/`` folder, and under "QA required" the reviewer waits for i
 """
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import grants, profiles, qa, setup_runs, timeline
+from core import grants, profiles, qa, resolutions, setup_runs, timeline
 from core.issue_work import issue_work
 from core.landing import latest_worktree_run
-from core.models import Event, QaSetting, Run, WorkerProfile
+from core.models import Event, QaSetting, Resolution, Run, WorkerProfile
 from core.setup_runs import (QA_PROMPT, RESUME_PROMPT, RunRefused, command, prompt, queue_executor, queue_resume,
                              queue_revision, run_setup)
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
@@ -208,7 +209,7 @@ def test_a_qa_run_stopped_on_the_usage_limit_resumes_in_its_session_and_writes_w
     run.refresh_from_db()
     resume = queue_resume(run, by="s")
     assert (resume.kind, resume.revises_id, resume.limit_resume, resume.model) == ("qa", run.pk, True, "sonnet")
-    assert prompt(resume).startswith(RESUME_PROMPT.format(note=resume.note)[:40])
+    assert prompt(resume).startswith(RESUME_PROMPT.format(note=resume.note, once="")[:40])
     assert qa.evidence_dir(resume) == qa.evidence_dir(run)
     resume = _qa_ends(resume, monkeypatch, "QA PASSED 2/2")
     assert resume.outcome == "qa_passed" and (qa.evidence_dir(run) / "report.md").is_file()
@@ -250,6 +251,99 @@ def test_under_qa_required_a_review_waits_for_a_pass_on_the_current_heads_and_th
     heads["."] = "c" * 40  # a push since: the pass was for other code
     with pytest.raises(RunRefused, match=r"checked the root aaaaaaa, not the root ccccccc: run QA again"):
         queue_executor(instance, by="s", kind="reviewer")
+
+
+STOPPED = {"cancelled": {"status": "cancelled", "error": "cancelled by ada"}, "failed": {"status": "failed", "error": "exit 3: boom"},
+           "lost": {"status": "failed", "error": "lost: no heartbeat for 45 s (its Dagster run died?)"},
+           "limit": {"status": "failed", "outcome": "limit_stopped", "limit_window": "five_hour"}, "finished": {}}
+
+
+def _reviewed(instance, monkeypatch, how) -> Run:  # noqa: F811
+    """A review let in by QA's pass, which then ended as ``how`` says."""
+    _executor(instance, monkeypatch)
+    _qa_ends(Run.objects.get(kind="qa"), monkeypatch, "QA PASSED 1/1")
+    monkeypatch.setenv("FAKE_CLAUDE", "ok")
+    review = queue_executor(instance, by="s", kind="reviewer")
+    run_setup(review.pk)
+    Run.objects.filter(pk=review.pk).update(**STOPPED[how])
+    return Run.objects.get(pk=review.pk)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("how", STOPPED)
+def test_under_qa_required_a_review_that_goes_on_waits_for_qa_on_newer_code_as_a_new_one_does(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads, how):  # noqa: F811
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    review = _reviewed(instance, monkeypatch, how)
+
+    def goes_on():
+        return queue_revision(review, by="s", note="Look at the form.") if how == "finished" else queue_resume(review, by="s")
+
+    heads["."] = "c" * 40  # pushed since, and no QA has seen it
+    with pytest.raises(RunRefused, match="QA required for APP-7: .*checked the root aaaaaaa, not the root ccccccc: run QA again"):
+        goes_on()
+    heads["."] = "a" * 40  # the code that QA passed: nothing more is asked
+    assert goes_on().revises_id == review.pk
+
+
+@pytest.mark.django_db
+def test_a_review_that_waited_for_hours_is_asked_about_qa_again_as_it_starts(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads):  # noqa: F811
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    on = queue_resume(_reviewed(instance, monkeypatch, "limit"), by="s")
+    heads["."] = "c" * 40  # pushed while it waited for the reset
+    assert run_setup(on.pk)["status"] == "failed"
+    on.refresh_from_db()
+    assert on.error.startswith("QA required for APP-7: ") and on.pid is None
+
+
+@pytest.mark.django_db
+def test_under_qa_required_a_conflicts_own_review_starts_all_the_same(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads):  # noqa: F811
+    """It judges how the conflict was resolved, before anybody can check the merged code: queued, and as it starts."""
+    grants.set_grant(project, scope="qa", level="project", allow=True, value="required", by="s")
+    res = Resolution.objects.create(project=project, instance=instance, issue_key="APP-7", status="reviewing", by="hand",
+                                    worktree_path=instance.worktree_path)
+    assert qa.review_refusal(instance).startswith("QA required for APP-7: ")  # what holds any other review
+    review = resolutions.queue_review(res)
+    monkeypatch.setenv("FAKE_CLAUDE", "ok")
+    assert run_setup(review.pk)["status"] == "done", Run.objects.get(pk=review.pk).error
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("how", STOPPED)
+def test_a_qa_run_goes_on_only_with_the_code_it_had_looked_at(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads, how):  # noqa: F811
+    """Its verdict is kept for the code at its end: over newer code it would let through what only its last steps had seen."""
+    run = _qa_ends(queue_executor(instance, by="s", kind="qa"), monkeypatch, "QA INCOMPLETE 1/2: cut off")
+    Run.objects.filter(pk=run.pk).update(**STOPPED[how])
+    run.refresh_from_db()
+
+    def goes_on():
+        return queue_revision(run, by="s", note="And step 2.") if how == "finished" else queue_resume(run, by="s")
+
+    heads["."] = "c" * 40
+    moved = (f"the code of APP-7 moved since QA run {run.pk} looked at it (the root aaaaaaa then, the root ccccccc now): "
+             "start a new QA run")
+    with pytest.raises(RunRefused, match=re.escape(moved)):
+        goes_on()
+    shown = setup_runs.payload(run)  # and its page says so, with nothing to press
+    assert (shown["go_on"]["refused"], shown["revisable"], shown["resumable"]) == (moved, False, False)
+    heads["."] = "a" * 40
+    assert setup_runs.payload(run)["go_on"]["refused"] == ""
+    on = goes_on()
+    heads["."] = "c" * 40  # pushed before it started
+    assert run_setup(on.pk)["status"] == "failed"
+    assert "moved since QA run" in Run.objects.get(pk=on.pk).error
+
+
+@pytest.mark.django_db
+def test_a_qa_run_keeps_the_code_it_began_with_for_when_nobody_reads_its_end(
+        project, instance, qa_on, fake_claude, monkeypatch, synced, heads):  # noqa: F811
+    run, seen = queue_executor(instance, by="s", kind="qa"), []
+    monkeypatch.setattr("core.setup_runs._end", lambda run, *a, **k: seen.append(Run.objects.get(pk=run.pk).heads) or {"status": "running"})
+    run_setup(run.pk)  # its worker dies before it records the end
+    assert seen == [HEADS]
 
 
 @pytest.mark.django_db

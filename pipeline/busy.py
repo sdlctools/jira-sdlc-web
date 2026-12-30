@@ -36,6 +36,8 @@ from .setup import (
     SETUP_ACTION_KEY,
     SETUP_RUN_KEY,
     STORY_ACTION_KEY,
+    row_of,
+    setup_run_key,
 )
 
 KIND_TAG = "jsw/kind"
@@ -61,6 +63,12 @@ def dagster_runs(instance: DagsterInstance) -> list[tuple[str | None, str | None
             for run in instance.get_runs(filters=RunsFilter(statuses=list(COUNTED))) if worker_gone(instance, run) is None]
 
 
+def _row_key(key: str | None) -> str | None:
+    """A run's key as its row's: a skill run asked for again (``setup-run-7-2``) is still row 7's."""
+    row = row_of(key or "", SETUP_RUN_KEY)
+    return setup_run_key(row[0]) if row is not None else key
+
+
 def verdict(runs, work) -> tuple[int, str]:
     """``(exit code, line)`` from ``dagster_runs``'s runs and ``core.liveness.live_work``'s rows."""
     safe: dict[str, int] = {}
@@ -71,7 +79,7 @@ def verdict(runs, work) -> tuple[int, str]:
             safe[kind] = safe.get(kind, 0) + 1
             continue
         dagster = f"in Dagster run {run_id[:8]} ({status})"
-        name = rows.pop(key) if key in rows else (key or kind or "a run with no jsw/kind")
+        name = rows.pop(_row_key(key), None) or key or kind or "a run with no jsw/kind"
         busy.append(f"{name} {dagster}")
     busy += rows.values()  # rows whose run Dagster doesn't hold (yet, or any more)
     if busy:

@@ -17,7 +17,7 @@ it holds nothing of a subagent's own subagents, and no effort. The transcripts a
 | ``totals`` | each model's tokens, once per message id (one id spans several lines, the last the fullest) |
 | ``context`` | how full its conversation is, now or at its end: its last request's whole prompt (``run_costs.context``), never a sum. Its window is its last model's row on Settings → Prices, as a run's (``run_costs.window_of``) before Claude Code reports one: a transcript never does |
 | ``model``, ``effort`` | its last request's: what it really ran on, whatever was asked for |
-| ``end`` | what its last message says: ``finished`` (its reply, or its ``SubagentHandback``), ``limit`` (the plan's usage limit stopped it: Claude Code's own line, ``apiError`` ``usage_limit_reached``, "You've hit your 5-hour limit …"), ``failed`` (any other API error Claude Code gave up on, a 429 for too many requests at once too), ``stopped`` (its caller, or the person, stopped it); "" while in the middle of something |
+| ``end`` | what its last message says: ``finished`` (its reply, or its ``SubagentHandback``), ``limit`` (the plan's usage limit stopped it: Claude Code's own line, by its ``apiError`` ``usage_limit_reached``, never by its words), ``failed`` (any other API error Claude Code gave up on, a 429 for too many requests at once too), ``stopped`` (its caller, or the person, stopped it); "" while in the middle of something |
 | ``resumed`` | a message woke it after it had stopped (``limit``, ``failed`` or ``stopped``), and it hasn't finished since |
 
 **Its state** (``state_of``): ``finished`` is written in the meta file when it ends, and taken out again when a message
@@ -46,7 +46,6 @@ from django.utils import timezone
 
 from . import run_costs
 from .conversation_sync import PROVIDER, claude_projects_dir, encode, keep_copy
-from .run_activity import LIMIT_TEXT
 from .transcript import claude_entries
 
 log = logging.getLogger(__name__)
@@ -239,8 +238,7 @@ def _end_of(record: dict) -> tuple[str, str]:
     blocks, text = _blocks(record), text_of(record).strip()
     if record.get("type") == "assistant":
         if record.get("isApiErrorMessage"):
-            limit = record.get("apiError") == LIMIT_ERROR or LIMIT_TEXT.match(text)
-            return "limit" if limit else "failed", one_line(text)
+            return "limit" if record.get("apiError") == LIMIT_ERROR else "failed", one_line(text)
         message = record["message"]
         calls = any(b.get("type") == "tool_use" for b in blocks)
         return ("finished", "") if text and not calls and message.get("stop_reason") in ("end_turn", "stop_sequence") else ("", "")

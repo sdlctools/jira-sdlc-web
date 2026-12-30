@@ -168,7 +168,7 @@ def merged_outside(instance_id: int, reason: str) -> bool:
     merging now, its PRs were merged outside the app (by hand on GitHub, or a session's own ``gh``): the instance says
     so (``merged_outside_at``, the card) and an event records it. True when it was."""
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").filter(pk=instance_id).first()
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").filter(pk=instance_id).first()
         if instance is None or not instance.issue_key or instance.merged_outside_at is not None:
             return False
         for status, merged in instance.project.landings.filter(issue_key=instance.issue_key) \
@@ -353,10 +353,10 @@ def refusal(instance: Instance) -> str:
         return "this worktree isn't on an issue branch"
     if instance.state == "stale" or not os.path.isdir(instance.worktree_path):
         return "its worktree is gone"
-    busy = instance.project.runs.filter(status__in=LIVE, kind__in=HOLDS_WORKTREE,
+    busy = instance.project.runs.filter(liveness.BUSY, kind__in=HOLDS_WORKTREE,
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk})"
     if instance.ops.filter(action="wipe", status__in=LIVE).exists():
         return "a wipe of this worktree is under way"
     from .resolutions import latest as latest_resolution
@@ -387,7 +387,7 @@ def queue_landing(instance: Instance, *, by: str, policy: dict | None = None, ag
     # A lost landing never blocks the next one. Before the transaction: it reads what the lost one merged (``lost_end``).
     liveness.expire(instance.project.landings.all())
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         project = instance.project
         if (live := live_landing(project, instance.worktree_path)) is not None:
             raise LandingRefused(f"a landing of {instance.issue_key} is already {live.status} (landing {live.pk})")

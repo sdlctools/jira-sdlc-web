@@ -11,7 +11,7 @@ import { expectNoAxeViolations } from "../../test/axe";
 import { grant, grantsPayload, NO_MERGE } from "../../test/mergeConflicts";
 import { PROFILES } from "../../test/profiles";
 import { renderApp } from "../../test/renderApp";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 import QaPolicyPanel from "../shared/QaPolicyPanel";
 
 vi.mock("../../api/auth", () => ({ getSession: vi.fn(), login: vi.fn(), logout: vi.fn() }));
@@ -47,7 +47,7 @@ import * as qaApi from "../../api/qa";
 import * as setupApi from "../../api/setup";
 import * as workspace from "../../api/workspace";
 
-const run = (over: Partial<SetupRun>): SetupRun => ({
+const run = (over: Partial<SetupRun>): SetupRun => served({
   id: 21, kind: "qa", status: "done", requested_by: "run 11", note: "plan=docs/qa/JSW-20.md", created: "2026-11-29T08:00:00Z",
   started: "2026-11-29T08:00:05Z", finished: "2026-11-29T08:12:00Z", session_id: "9a1f", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 0.8, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-20",

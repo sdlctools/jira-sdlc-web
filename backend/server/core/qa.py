@@ -384,6 +384,18 @@ def review_refusal(instance: Instance) -> str:
     return ""
 
 
+def moved_refusal(instance: Instance, before: Run) -> str:
+    """Why a QA run doesn't go on from ``before`` ("" when it may): the code moved since that one looked at it. Its verdict is
+    kept for the code at its end, so it would let code through that only its last steps had seen (JSW-177)."""
+    from .landing import branch_heads
+
+    heads = branch_heads(instance.worktree_path, instance.branch) if instance.branch else {}
+    if not before.heads or not heads or covers(before.heads, heads):
+        return ""
+    return (f"the code of {instance.issue_key} moved since QA run {before.pk} looked at it ({_short(before.heads)} then, "
+            f"{_short(heads)} now): start a new QA run")
+
+
 def merge_refusal(instance: Instance, review: Run | None) -> str:
     """Why an agent's merge can't go on under ``QA required`` ("" when it can): QA must clear the heads the approval
     covers (``review.heads``)."""

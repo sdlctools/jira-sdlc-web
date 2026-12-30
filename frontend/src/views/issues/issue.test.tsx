@@ -53,10 +53,10 @@ import { baseRow, grant, grantsPayload, mergeConflicts, mergeGrant, NO_MERGE } f
 import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams } from "../../test/eventSource";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 import { batch, leadCaller, playgroundAgents, subagent } from "../../test/subagents";
 
-const run = (over: Partial<SetupRun>): SetupRun => ({
+const run = (over: Partial<SetupRun>): SetupRun => served({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-18",
@@ -399,6 +399,19 @@ describe("the issue view", () => {
     expect(screen.getByTestId("issue-assigner-row-2-order")).toHaveTextContent("1 of 1 · latest");
     expect(screen.getByTestId("issue-assigner-run-review-JSW-17")).toHaveAttribute("href", "/issues/JSW-17");
     expect(screen.queryByRole("button", { name: "Plan work…" })).not.toBeInTheDocument();
+  });
+
+  it("says of a run that goes on with one that stopped that it carries it on, not that it revises it (JSW-177)", async () => {
+    const executor = [
+      run({ id: 61, issue_key: "JSW-20", instance: 4, revises: 60, continues: true, note: "Keep the old links.", revisable: true }),
+      run({ id: 60, issue_key: "JSW-20", instance: 4, status: "cancelled", cancelled_by: "ada", error: "cancelled by ada", exit_code: null }),
+    ];
+    setUp(true, { ...LIVE, runs: { ...LIVE.runs, executor } });
+    renderApp("/issues/JSW-20/executor");
+    const tab = await screen.findByTestId("issue-executor");
+    expect(within(tab).getByTestId("issue-executor-row-61-revises")).toHaveTextContent("carries on run 60");
+    expect(await within(tab).findByTestId("issue-executor-run-revises")).toHaveTextContent("Carries on run 60");
+    expect(within(tab).getByTestId("issue-executor-run-note")).toHaveTextContent("Said with it: Keep the old links.");
   });
 
   it("shows every reviewer run as the same row, in order, the landing's own review and a revision said", async () => {
@@ -837,6 +850,7 @@ describe("the Active page", () => {
           activity: { at: null, tool: "Bash: Run the full web backend suite", turns: 4, context: 900, cost_usd: 0.1 } } }),
         active({ key: "JSW-31", latest_run: { id: 8, kind: "reviewer", status: "failed", outcome: "limit_stopped", created: "2026-11-28T19:00:00Z",
           limit: { window: "five_hour", resets_at: "2026-11-28T20:10:00Z" } } }),
+        active({ key: "JSW-34", latest_run: { id: 11, kind: "executor", status: "cancelled", created: "2026-11-28T19:00:00Z", cancelled_by: "ada" } }),
         // Queued two hours ago, started a minute ago: the backend says it isn't quiet, whatever its time in the queue.
         active({ key: "JSW-33", group: "running", live: "running", running: true, latest_run: { id: 10, kind: "executor", status: "running",
           created: new Date(Date.now() - 2 * 3600_000).toISOString(), last_line_at: null, quiet_min: null,
@@ -851,6 +865,7 @@ describe("the Active page", () => {
     expect(running).toHaveTextContent("Bash: Run the full web backend suite · quiet for 15 min");
     expect(screen.getByTestId("active-rest-run-JSW-31")).toHaveTextContent(/^Reviewer · stopped: usage limit, resets /);
     expect(screen.getByTestId("active-rest-run-JSW-31")).not.toHaveTextContent("Failed");
+    expect(screen.getByTestId("active-rest-run-JSW-34")).toHaveTextContent(/^Executor · Cancelled by ada/);
     expect(screen.getByTestId("active-running-run-JSW-32")).toHaveTextContent("resumes at");
     expect(screen.getByTestId("active-running-run-JSW-33")).toHaveTextContent("Executor · Running · ");
     expect(screen.getByTestId("active-running-run-JSW-33")).not.toHaveTextContent("quiet for");

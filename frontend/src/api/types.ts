@@ -455,7 +455,7 @@ export type IssueStageId =
 /** What the now stage asks of the user: approve the issue, answer card `ask`, answer on another station, start or
  * resume the role's run, review the changes requested (the executor's revision), merge, resolve the merge conflict,
  * look at QA's failures, move the issue to Done in Jira. */
-export type IssueStageAction = "" | "approve" | "answer" | "station" | "start" | "resume" | "revise" | "merge" | "resolve" | "qa" | "done";
+export type IssueStageAction = "" | "approve" | "answer" | "station" | "start" | "resume" | "continue" | "revise" | "merge" | "resolve" | "qa" | "done";
 
 /** Why a stage is skipped or unknown, or how a done one was done: `qa_<Run.qa state>`, `qa_off`, `not_recorded` (the
  * app has no record of it), `outside` (merged outside the app). */
@@ -508,6 +508,9 @@ export type IssueStage = {
   reason: IssueStageReason;
   /** What the records said: a failure's first line, the verdict asking for changes, the pause's reason, QA's reason. */
   note: string;
+  /** The now stage's run stopped, which is no failure (JSW-177): on the usage limit (`resets_at`), because somebody
+   * cancelled it (`by`), or at its context limit; null otherwise. */
+  stopped?: { why: "limit" | "cancelled" | "full"; by: string; resets_at: string | null } | null;
 };
 
 /**
@@ -589,7 +592,7 @@ export type ActiveIssue = {
   latest_run:
     | ({ kind: RunKind; status: SetupRun["status"]; created: string; id?: number; outcome?: SetupRun["outcome"] } & Pick<
         SetupRun,
-        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before" | "context_levels" | "over_time" | "context_limit" | "context_stop"
+        "activity" | "last_line_at" | "quiet_min" | "limit" | "not_before" | "context_levels" | "over_time" | "context_limit" | "context_stop" | "cancelled_by"
       > & { started?: string | null; /** A station's run (JSW-46): its cost and end. */ cost_usd?: number | null; finished?: string | null })
     | null;
   group: "waiting" | "running" | "rest" | "quiet";

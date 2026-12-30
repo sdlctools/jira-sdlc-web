@@ -318,7 +318,7 @@ def test_what_waits_for_its_work_hears_that_it_reached_its_limit(project, instan
                                   outcome="context_limit", error="reached its context limit: its report says what is left to do",
                                   **fields)
 
-    assert backlog._outcome(run(kind="assigner"))[2] == "reached its context limit: its report says what is left to do"
+    assert backlog._outcome([run(kind="assigner", keys_kept_at=timezone.now())])[2] == "reached its context limit: its report says what is left to do"
     resolver = run(kind="executor", note=resolutions.MODE_LINE)
     res = Resolution.objects.create(project=project, instance=instance, issue_key="APP-7", status="resolving",
                                     resolver_run=resolver)

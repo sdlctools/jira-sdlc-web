@@ -7,10 +7,10 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from core import playground_chat
+from core import go_on, playground_chat
 from core.models import Instance, Run, RunAsk, WorkerProfile
 from core.playground_chat import say
-from core.setup_runs import RunRefused, queue_resume, run_setup
+from core.setup_runs import RunRefused, queue_resume, run_dir, run_setup
 from core.tests.test_playground_chat import playground  # noqa: F401 - fixture
 from core.tests.test_playground_chat_images import _image
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -39,7 +39,7 @@ def _never_answered(row, message, settings, **more) -> Run:
     real, settings.JSW_CLAUDE_BIN = settings.JSW_CLAUDE_BIN, "/no/such/claude"
     run = _ran(row, message, **more)
     settings.JSW_CLAUDE_BIN = real
-    assert run.status == "failed" and not playground_chat.session_made(run)
+    assert run.status == "failed" and not go_on.session_made(run)
     return run
 
 
@@ -227,7 +227,7 @@ def test_a_turn_stopped_on_the_limit_resumes_in_an_older_chat(playground, staff,
     assert called["argv"][called["argv"].index("--resume") + 1] == first.session_id
     assert TOLD in called["stdin"] and "continue where you stopped" in called["stdin"]
     # Not once its chat has gone on after it.
-    with pytest.raises(RunRefused, match="last turn of a chat"):
+    with pytest.raises(RunRefused, match="came after run"):
         queue_resume(first, by="s")
 
 
@@ -297,3 +297,18 @@ def test_a_resumed_chat_is_told_what_changed_of_its_rules_once(playground, fake_
 
     (run_dir(playground_chat.turns(playground).last()) / playground_chat.RULES_FILE).unlink()
     assert "Never push" in told("Hi again.") and told("Bye.") == ""
+
+
+@pytest.mark.django_db
+def test_a_long_chat_is_read_once_not_once_for_each_turn(playground, staff, fake_claude, monkeypatch):  # noqa: F811
+    """How the chat goes on is the same for all its turns (JSW-177): 200 of them took 4 seconds, for 0.4."""
+    first = _ran(playground, "Go.")
+    for i in range(12):
+        turn = Run.objects.create(project=first.project, kind="playground", instance=playground, note=f"Turn {i}", session_id=first.session_id,
+                                  checkout_path=first.checkout_path, status="done", revises=first, finished=timezone.now())
+        run_dir(turn).mkdir(parents=True, exist_ok=True)
+        (run_dir(turn) / "stream.jsonl").write_text('{"type": "assistant"}\n')
+    read, asked = go_on.session_made, []
+    monkeypatch.setattr(go_on, "session_made", lambda run: asked.append(run.pk) or read(run))
+    assert len(staff.get(_url(playground)).json()["turns"]) == 13
+    assert len(asked) <= 3, asked

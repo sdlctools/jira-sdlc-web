@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 
 from core import backlog, events, liveness, run_activity, setup_runs
 from core.models import Event, ModelPrice, Run, RunAsk
+from core.run_again import BACKGROUND
 from core.run_activity import Tail, limit_stop, quiet_min, tool_line
 from core.setup_runs import RESUME_NOTE, RunRefused, cancel_run, payload, queue_resume, queue_run, run_setup
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -136,9 +137,11 @@ def test_the_limit_reads_the_last_rate_limit_event_and_needs_the_429(tmp_path):
     assert limit_stop(_stream(stream, REJECTED, {"type": "result", "is_error": False, "result": "Done."})) is None
     assert limit_stop(_stream(stream, FOUR29)) is None  # no rejected event: not a limit stop
     assert limit_stop(_stream(stream, REJECTED, allowed, FOUR29)) is None  # it got past that rejection
-    # The CLI's own text counts as the refusal too; the window and the reset still come from the event.
+    # The words alone are no refusal (JSW-177), an error's own neither: Claude Code's fields say it.
     said = {"type": "result", "is_error": True, "result": "You've hit your 5-hour limit · resets 12:50am (UTC)"}
-    assert limit_stop(_stream(stream, REJECTED, said)) == {
+    assert limit_stop(_stream(stream, REJECTED, said)) is None
+    typed = {"type": "result", "is_error": True, "api_error_type": "rate_limit_error", "result": ""}
+    assert limit_stop(_stream(stream, REJECTED, typed)) == {
         "window": "seven_day", "resets_at": datetime.fromtimestamp(RESETS, tz=dt_timezone.utc)}
 
 
@@ -153,6 +156,44 @@ def test_a_429_hidden_behind_a_task_notice_is_still_a_limit_stop(tmp_path):
     assert limit_stop(_stream(stream, REJECTED, FOUR29, tool, note, NOTICE)) is not None
     asked = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Go on."}]}}
     assert limit_stop(_stream(stream, REJECTED, FOUR29, asked, NOTICE)) is None  # an earlier turn's refusal
+
+
+TOLD = {"type": "system", "subtype": "task_notification"}
+ALLOWED = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": RESETS}}
+NOTICE_429 = {**FOUR29, "origin": {"kind": "task-notification"}}
+SAYS = "You've hit your 5-hour limit · resets 3:10pm (UTC)"
+# The forms of the streams this app has kept (December 2026), made up again from their fields alone: {what: (events, a stop)}.
+FORMS = {
+    "refused, the process alive (run 816)": ([REJECTED, FOUR29, {**TOLD, "status": "stopped"}], True),
+    "refused, then a background command's notice, refused too (538)": (
+        [REJECTED, FOUR29, {**TOLD, "status": "completed"}, REJECTED, NOTICE_429, {**TOLD, "status": "completed"}, REJECTED], True),
+    "refused, then a notice that ends well (322)": ([REJECTED, {**TOLD, "status": "failed"}, FOUR29, NOTICE], True),
+    "refused in the turn of a notice (835)": ([REJECTED, NOTICE_429], True),
+    "its subagents refused before it was itself (1043)": (
+        [REJECTED, *[{**TOLD, "status": "failed"}] * 3, REJECTED, {**TOLD, "status": "failed"}, FOUR29, NOTICE_429], True),
+    "a subagent refused, the session went on and finished (1046)": (
+        [REJECTED, {**TOLD, "status": "failed"}, *[ALLOWED] * 3, {"type": "result", "is_error": False, "result": "Done."}], False),
+    "a subagent refused, the session still at work": ([REJECTED, {**TOLD, "status": "failed"}], False),
+    "refused, past it, and then a subagent refused": ([REJECTED, FOUR29, ALLOWED, REJECTED], False),
+    "a report that quotes the words": ([REJECTED, {"type": "result", "is_error": False, "result": SAYS}], False),
+    "a tool's output that quotes them": (
+        [REJECTED, {"type": "user", "message": {"content": [{"type": "tool_result", "content": SAYS}]}}], False),
+    "a subagent's text that quotes them": (
+        [REJECTED, {"type": "assistant", "parent_tool_use_id": "t1", "message": {"content": [{"type": "text", "text": SAYS}]}}], False),
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_the_kept_streams_forms_are_judged_right(tmp_path, form):
+    events, stop = FORMS[form]
+    assert (limit_stop(_stream(tmp_path / "stream.jsonl", *events)) is not None) is stop
+    # And by a heartbeat, which reads them a few at a time: the same, once it has read them all.
+    path, tail = tmp_path / "live.jsonl", Tail(tmp_path / "live.jsonl")
+    for event in events:
+        with open(path, "a") as f:
+            f.write(json.dumps(event) + "\n")
+        assert tail.read()
+    assert (tail.limit.stopped() is not None) is stop
 
 
 @pytest.mark.django_db
@@ -271,7 +312,8 @@ def test_a_resume_after_the_reset_resumes_the_same_session_with_the_standard_not
     stopped = _stopped(project, monkeypatch)  # its reset (2026-11-28 20:10) has passed
     resumed = queue_resume(stopped, by="s")
     assert resumed.not_before is None and resumed.limit_resume and resumed.revises_id == stopped.pk
-    assert resumed.note == RESUME_NOTE.format(at=stopped.finished.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    at = stopped.finished.astimezone(dt_timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    assert resumed.note == f"{RESUME_NOTE.format(at=at)} {BACKGROUND}"
     queued = Event.objects.get(type="setup_run.queued", subject_id=resumed.pk)
     assert queued.payload["resume"] is True and "not_before" not in queued.payload
     monkeypatch.setenv("FAKE_CLAUDE", "ok")
@@ -328,10 +370,10 @@ def test_only_a_limit_stop_is_resumed_and_the_api_says_why(project, fake, monkey
     done = queue_run(project, "survey", by="s")
     run_setup(done.pk)
     done.refresh_from_db()
-    with pytest.raises(RunRefused, match="didn't stop on the usage limit"):
+    with pytest.raises(RunRefused, match="finished its work: say what to change"):
         queue_resume(done, by="s")
     r = staff.post(f"/api/v1/projects/app/runs/{done.pk}/resume/", {}, format="json")
-    assert r.status_code == 400 and "usage limit" in r.json()["error"]
+    assert r.status_code == 400 and "finished its work" in r.json()["error"]
     assert APIClient().post(f"/api/v1/projects/app/runs/{done.pk}/resume/", {}, format="json").status_code in (401, 403)
     stopped = _stopped(project, monkeypatch)
     r = staff.post(f"/api/v1/projects/app/runs/{stopped.pk}/resume/", {}, format="json")
@@ -345,7 +387,7 @@ def test_only_a_limit_stop_is_resumed_and_the_api_says_why(project, fake, monkey
 def test_a_limit_stopped_assigner_keeps_its_backlog_request_planning(project):  # noqa: F811
     run = Run.objects.create(project=project, kind="assigner", status="failed", outcome="limit_stopped",
                              finished=timezone.now(), session_id="s")
-    assert backlog._outcome(run) is None
-    run.outcome = ""
-    assert backlog._outcome(run)[0] == "failed"
+    assert backlog._outcome([run]) is None
+    run.outcome, run.keys_kept_at = "", timezone.now()
+    assert backlog._outcome([run])[0] == "failed"
 

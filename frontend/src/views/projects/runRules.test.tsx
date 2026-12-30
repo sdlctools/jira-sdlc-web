@@ -8,7 +8,7 @@ import { ApiError } from "../../api/client";
 import type { Followup, RunAsk, SetupRun } from "../../api/setup";
 import type { ToolRule, ToolRules } from "../../api/toolRules";
 import { expectNoAxeViolations } from "../../test/axe";
-import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
+import { ASK_DEFAULTS, RUN_DEFAULTS, served } from "../../test/runs";
 import he from "../../locales/he";
 import AppThemeWithLang from "../../theme/AppThemeWithLang";
 import ToolRulesPanel from "../shared/ToolRulesPanel";
@@ -32,7 +32,7 @@ const ask = (over: Partial<RunAsk> = {}): RunAsk => ({
   created: "2026-11-28T11:00:00Z", ...ASK_DEFAULTS, proposed_rule: "Monitor", ...over,
 });
 
-const run = (over: Partial<SetupRun> = {}): SetupRun => ({
+const run = (over: Partial<SetupRun> = {}): SetupRun => served({
   id: 128, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-28T11:00:00Z",
   started: "2026-11-28T11:00:05Z", finished: "2026-11-28T11:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 12.16, error: "", waiting: 0, revises: 126, revisable: true, issue_key: "JSW-38", checkout_path: "/w",

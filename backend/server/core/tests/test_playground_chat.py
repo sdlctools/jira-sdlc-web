@@ -10,8 +10,9 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import playground_chat
+from core import go_on, playground_chat
 from core.models import Event, Instance, Run, RunAsk
+from core.run_again import BACKGROUND
 from core.setup_runs import RunRefused, cancel_run, queue_executor, queue_revision, run_setup
 from core.tests.test_agents import client, token_for
 from core.tests.test_setup_runs import fake_claude, project, staff  # noqa: F401 - fixtures
@@ -86,6 +87,26 @@ def test_a_cancelled_turn_leaves_the_session_to_the_next_message(playground, sta
     run_setup(third.pk)
     third.refresh_from_db()
     assert third.session_id == first.session_id
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("ended, why", [
+    ({"status": "cancelled", "error": "cancelled by ada"}, "ada cancelled it"),
+    ({"status": "failed", "outcome": "limit_stopped"}, "it met the usage limit"),
+    ({"status": "failed", "error": "exit 1: API Error"}, "exit 1: API Error"),
+])
+def test_the_message_after_a_turn_that_stopped_says_that_it_did(playground, staff, fake_claude, ended, why):  # noqa: F811
+    first = Run.objects.get(pk=_say(staff, playground, "Move the tabs.").json()["id"])
+    run_setup(first.pk)
+    finished = timezone.now().replace(hour=9, minute=30)
+    Run.objects.filter(pk=first.pk).update(finished=finished, **ended)
+    then = Run.objects.get(pk=_say(staff, playground, "Leave the tabs, look at the menu.").json()["id"])
+    assert run_setup(then.pk)["status"] == "done"
+    said = json.loads(fake_claude.read_text())["stdin"]
+    # A new message, not asked to go on with what was stopped: the stop alone, then its words as they were written.
+    assert said == (f"(From the app, not from the person: your last turn was stopped at {finished:%Y-%m-%d} 09:30 UTC: {why}. {BACKGROUND})\n\n"
+                    "Leave the tabs, look at the menu.\n")
+    assert "Continue where" not in said and then.note == "Leave the tabs, look at the menu."
 
 
 @pytest.mark.django_db
@@ -188,7 +209,7 @@ def test_a_first_turn_that_made_no_session_starts_the_next_afresh(playground, st
     first = playground_chat.say(playground, "Start.", by="s")
     assert run_setup(first.pk)["status"] == "failed"
     first.refresh_from_db()
-    assert first.session_id and not playground_chat.session_made(first)
+    assert first.session_id and not go_on.session_made(first)
     assert staff.get(f"/api/v1/playgrounds/{playground.pk}/chat/").json()["session_id"] is None
     # The next message starts a session of its own, never --resume on one claude doesn't have.
     settings.JSW_CLAUDE_BIN = real
@@ -198,7 +219,7 @@ def test_a_first_turn_that_made_no_session_starts_the_next_afresh(playground, st
     second.refresh_from_db()
     argv = json.loads(fake_claude.read_text())["argv"]
     assert "--resume" not in argv and argv[argv.index("--session-id") + 1] == second.session_id != first.session_id
-    assert playground_chat.session_made(second)
+    assert go_on.session_made(second)
     # A later turn that never starts doesn't end the chat either: the next resumes the last session claude made.
     settings.JSW_CLAUDE_BIN = str(tmp_path / "no-such-claude")
     third = playground_chat.say(playground, "Go on.", by="s")

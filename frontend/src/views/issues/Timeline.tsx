@@ -53,7 +53,7 @@ const RESOLUTION_STATE: Record<string, StatusTimelineState> = {
 /** The run's own words: its role and id, what it revises or resumes, its status unless it ended done. */
 function runLabel(run: TimelineRun, t: TFunction, when: (v: string) => string): string {
   const parts = [t(`timeline.run.${run.role}`, { id: run.run })];
-  if (run.revises !== null) parts.push(t(run.limit_resume ? "timeline.run.resumes" : "timeline.run.revises", { id: run.revises }));
+  if (run.revises !== null) parts.push(t(run.limit_resume ? "timeline.run.resumes" : run.continues === true ? "timeline.run.continues" : "timeline.run.revises", { id: run.revises }));
   if (run.interrupted === "limit") parts.push(limitLabel(run, when, t));
   else if (run.interrupted === "full") parts.push(t("setup.runs.contextLimit.reached"));
   else if (run.interrupted === "lost") parts.push(t("timeline.run.lost"));

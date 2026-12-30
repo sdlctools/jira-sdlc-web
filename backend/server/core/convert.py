@@ -138,8 +138,8 @@ def adopt(run: Run) -> Instance | None:
         return None
     branch = worktree_branch(row.worktree_path)  # git before the transaction, never between it and its emit
     with transaction.atomic():
-        Project.objects.select_for_update().filter(pk=run.project_id).first()
-        row = Instance.objects.select_for_update().filter(pk=run.instance_id).first()
+        Project.objects.select_for_update(no_key=True).filter(pk=run.project_id).first()
+        row = Instance.objects.select_for_update(of=("self",)).filter(pk=run.instance_id).first()
         if row is None or row.kind != "playground" or row.retired:
             return None
         was = row.branch
@@ -165,7 +165,7 @@ def pending(project: Project) -> int:
 
 def latest(instance: Instance) -> dict:
     """The worktree's convert runs: the latest, and its history (the playground's page)."""
-    from .setup_runs import payload
+    from .setup_runs import payload, payloads
 
     runs = instance.own_runs().filter(kind="convert").order_by("-created", "-pk")
-    return {"latest": payload(runs.first()), "history": [payload(r) for r in runs[:10]]}
+    return {"latest": payload(runs.first()), "history": payloads(runs[:10])}

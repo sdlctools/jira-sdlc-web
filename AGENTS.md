@@ -29,7 +29,9 @@ get wrong.
   `core/tests/test_imports.py` and `pipeline/tests/test_fresh_ops.py` fail when one comes back.
 - **Lock only the rows you mean, on Postgres's terms**: the tests run on SQLite locally, which ignores
   `select_for_update()`. Postgres refuses to lock the nullable side of an outer join, so a lock
-  with `select_related()` of a nullable foreign key takes `of=("self",)` (JSW-24). The core tests'
+  with `select_related()` of a nullable foreign key takes `of=("self",)` (JSW-24). So does one read by `.first()` or as a
+  list: most models are ordered by their project, so without `of` it locks the project's row in full, which every event of
+  the project needs at its commit: a deadlock (JSW-177; `.get()` drops the order). The core tests'
   `pg_locking` guard applies Postgres's rule to every locking query they run on SQLite; CI runs the
   suite on Postgres 17 itself (`settings_pytest_pg`, JSW-28), so a test must pass on both.
 - **A machine is its author's files** (`machines/<name>/`, architecture.md §6 *Jobs, version 2*): the machine editor and
@@ -127,7 +129,7 @@ human's **Plan it** on the tab. **The output is a contract** (sessions parse it;
   items not planned yet (new, triaged or in a request); `tags suggest`: `{file, suggested, without}`; `tags apply`:
   `{tagged, unchanged}`, items' ids.
 - `list`: `{items: [the item's fields up to tags], counts: {new, triaged, in_request, planned, merged, rejected}}`.
-- a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run, waiting_for_reply, issue_keys, issues, error, by, created, updated, team, team_changes, epic, run_detail, history`;
+- a request (`request make`, `request show`): `id, project, title, text, text_max, status, items, run, current_run, waiting_for_reply, can_stop, issue_keys, issues, error, by, created, updated, team, team_changes, epic, run_detail, history`;
   `items` is `[{id, title, status, position}]`, `team` `{id, name}` or null (JSW-61), `team_changes`
   `[{by, at, from, to}]`.
 - `epic`, on an item, a request, an idea and a job (JSW-76): the epic it is on, `{key, summary}`, or null. Epics are

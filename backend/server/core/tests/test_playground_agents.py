@@ -364,6 +364,23 @@ def test_it_is_waited_for_or_passed_by_whoever_asks(playground, busy, staff, wha
     assert r.status_code == 201, r.json()
 
 
+@pytest.mark.parametrize("press", ["resume", "subagents/resume"])
+def test_a_turns_own_buttons_wait_for_it_as_a_message_does_and_name_what_can_be_done(playground, busy, staff, press):  # noqa: F811
+    """Resume, and Ask to resume its subagents (JSW-177): neither has a "go on anyway" on the page, and a message has."""
+    turn = _turn(playground, "s1", "Go.")
+    cf.conversation(playground.worktree_path, "s1")
+    if press == "resume":
+        Run.objects.filter(pk=turn.pk).update(status="failed", outcome="limit_stopped")
+    cf.subagent(playground.worktree_path, "s1", "own", _done(55).limit(), meta={"description": "Reader"})
+    r = staff.post(f"/api/v1/projects/{playground.project.slug}/runs/{turn.pk}/{press}/", {}, format="json")
+    assert r.status_code == 400, r.json()
+    assert r.json()["error"] == ("a subagent is working in this worktree (Sketch the job page, started by lead-56): wait for it to "
+                                 "end, or send the chat a message anyway")
+    if press == "resume":  # jsw run resume --anyway
+        r = staff.post(f"/api/v1/projects/{playground.project.slug}/runs/{turn.pk}/{press}/", {"anyway": True}, format="json")
+        assert r.status_code == 201, r.json()
+
+
 @pytest.mark.parametrize("what", ["chat", "convert", "discard"])
 @pytest.mark.parametrize("how", ["finished", "died", "silent"])
 def test_one_that_ended_or_whose_session_died_blocks_nothing(playground, busy, staff, what, how):  # noqa: F811
@@ -435,6 +452,7 @@ def test_a_message_with_pictures_goes_on_too_and_anyway_is_a_yes_or_a_no(playgro
 def test_a_conversions_continue_waits_too(playground, busy):  # noqa: F811
     run = Run.objects.create(project=playground.project, kind="convert", instance=playground, status="done", session_id="s9",
                              checkout_path=playground.worktree_path, finished=timezone.now())
+    cf.conversation(playground.worktree_path, "s9")
     with pytest.raises(RunRefused, match="a subagent is working"):
         queue_revision(run, by="s", note="Go on.")
     with pytest.raises(RunRefused, match="a subagent is working"):

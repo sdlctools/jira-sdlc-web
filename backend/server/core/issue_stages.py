@@ -37,6 +37,11 @@ for any issue, and a review asking for changes makes the executor's revision nex
 Past review (the machine reads ``landing``, ``last`` or ``merged``), ``executor``, ``qa`` and ``reviewer`` ask for
 nothing: each is done with its last run (whatever it said), or not recorded without one.
 
+**A run that stopped isn't a failure of its stage** (JSW-177): one stopped on the usage limit waits for its reset (``action``
+``resume``), one somebody cancelled waits to be continued (``continue``), and one that reached its context limit for its next
+round; ``stopped`` says which, when the window resets and who cancelled it. Only a run that failed makes its stage ``failed``.
+One that never had a conversation, with a run before it to go on from, isn't counted at all (``_standing``, ``core.go_on``).
+
 Each stage's ``state``: ``done``; ``now`` (something of it is going, ``doing``, or the user acts: ``action``); ``next``
 (still to come); ``skipped`` (``reason`` says why); ``unknown`` (the app recorded nothing, but later work shows it
 happened outside the app: never filled in). ``tone`` is ``warning`` (done, with something to look at: QA failed while
@@ -50,10 +55,10 @@ from __future__ import annotations
 from datetime import datetime
 from datetime import timezone as dt_timezone
 
-from . import timeline
+from . import go_on, liveness, timeline
 from .landing import landed
 from .landing import paused as landing_paused
-from .models import Instance, MachineAnswer, Project, RunAsk
+from .models import Instance, MachineAnswer, Project, Run, RunAsk
 from .setup_runs import prs_in
 
 LIVE = ("queued", "running")
@@ -75,7 +80,7 @@ def _phase(answer: MachineAnswer) -> str:
 
 def _stage(sid: str, **fields) -> dict:
     return {"id": sid, "state": "next", "tone": "", "at": None, "who": None, "count": 0, "run": None, "landing": None,
-            "prs": [], "doing": "", "action": "", "ask": None, "station": None, "reason": "", "note": "",
+            "prs": [], "doing": "", "action": "", "ask": None, "station": None, "reason": "", "note": "", "stopped": None,
             "first_at": None, **fields}
 
 
@@ -117,14 +122,44 @@ def _finished(stage: dict, entry: dict) -> dict:
     return stage
 
 
+# What the user does about a run that stopped, by why (``timeline``'s ``interrupted``). Nothing here failed.
+STOPPED = {"limit": "resume", "cancelled": "continue", "full": "start"}
+
+
 def _failed(stage: dict, entry: dict) -> dict:
-    """The latest try ended without its result: a limit stop is resumed, anything else started again. One that reached its
-    context limit didn't fail: its stage waits for its next round."""
+    """The latest try ended without its result: it stopped (``STOPPED``), and waits to go on, or it failed."""
     d = entry["detail"]
     _finished(stage, entry)
-    stage.update(state="pending" if d["interrupted"] == "full" else "failed", action="resume" if d["interrupted"] == "limit" else "start",
-                 note=d["error"] or d["marker"] or d["status"])
-    return stage
+    why = d["interrupted"]
+    if why not in STOPPED:
+        return {**stage, "state": "failed", "action": "start", "note": d["error"] or d["marker"] or d["status"]}
+    stopped = {"why": why, "by": d["cancelled_by"], "resets_at": (d["limit"] or {}).get("resets_at")}
+    return {**stage, "state": "pending", "action": _way_on(entry, why), "stopped": stopped,
+            "note": d["error"] or d["status"] if why == "full" else ""}
+
+
+def _way_on(entry: dict, why: str) -> str:
+    """What the user can do about a run that stopped: go on with it only where the rule lets it (``core.go_on``), else start a
+    new one; nothing ("") while its process still ends, or once its worktree was wiped and the issue has no other."""
+    if entry["station"] != timeline.HUB:
+        return "start" if why == "cancelled" else STOPPED[why]  # Continue is this hub's own
+    run = Run.objects.select_related("instance").get(pk=entry["detail"]["run"])
+    if liveness.is_busy(run) or (run.instance is not None and run.instance.retired and not Instance.objects.filter(
+            project=run.project_id, issue_key=run.issue_key).exclude(state__in=Instance.RETIRED).exists()):
+        return ""
+    way = go_on.answer(run)
+    return STOPPED[why] if why == "full" or (way.run is not None and not way.refused) else "start"
+
+
+def _standing(entries: list[dict]) -> list[dict]:
+    """A role's runs without the last ones that ended before they had a conversation, when one before them has: the stage
+    stands where that one left it."""
+    while entries and entries[-1]["station"] == timeline.HUB and entries[-1]["detail"]["status"] in ("failed", "cancelled"):
+        run = Run.objects.get(pk=entries[-1]["detail"]["run"])
+        if go_on.session_made(run) or go_on.conversation(run).run is None:
+            break
+        entries = entries[:-1]
+    return entries
 
 
 def _first_done(entries: list[dict], ok) -> object:
@@ -371,8 +406,9 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
     asks = _pending_asks(every)
     # A converted issue (JSW-123): the convert run that made it did the executor's part too (the module's docstring).
     made = [e for e in roles.get("plan", []) if e["detail"]["kind"] == "convert" and e["detail"]["status"] == "done"]
-    builds = sorted([*made, *roles.get("build", [])], key=lambda e: e["at"])
-    reviews = roles.get("review", [])
+    builds = _standing(sorted([*made, *roles.get("build", [])], key=lambda e: e["at"]))
+    reviews = _standing(roles.get("review", []))
+    checks = _standing(roles.get("qa", []))
     landing_reviews = roles.get("landing_review", [])
     landings = [e for e in every if e["kind"] == "landing"]
     latest_landing = landings[-1] if landings else None
@@ -398,7 +434,7 @@ def stages(project: Project, key: str, *, instances: list[Instance], done: bool,
         _planned(roles.get("plan", []), asks),
         _approved([e for e in every if e["kind"] == "approved"], later, converted=bool(made)),
         executor,
-        _qa(roles.get("qa", []), qa, executor, asks, past),
+        _qa(checks, qa, executor, asks, past),
         reviewer,
     ]
     member_urls = {p["url"] for p in executor["prs"]}
@@ -461,7 +497,7 @@ def _settle(found: list[dict], done: bool, *, paused: bool) -> list[dict]:
             else:
                 state = "next"
         if state != "now":
-            stage.update(action="", ask=None, doing="")
+            stage.update(action="", ask=None, doing="", stopped=None)
         if state in ("next", "unknown"):
             stage["tone"] = ""
         stage["state"] = state

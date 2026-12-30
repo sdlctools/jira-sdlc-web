@@ -4,6 +4,12 @@
 beat answers False and the worker stops it, ``full`` saying why. A limit made lower than what a run holds tells it first too. What counts is its own conversation as its last request
 measured it: a subagent at work is another conversation, and the run is told when it goes on itself.
 
+**The usage limit** (JSW-177). A session it refused has stopped, but its process stays while a command it had started in the
+background still runs: for minutes, or hours. Once ``LIMIT_BEATS`` beats in a row see the stop (``run_activity.LimitWatch``;
+the second leaves time for a process that is just ending by itself), the beat answers False and the worker ends the process,
+which ends that command (``core.worker_proc`` says which it doesn't), ``limited`` saying why. The run then ends as any that
+stopped on the limit.
+
 **Its time**: one ``run.over_time`` once it worked longer than its kind's minutes, a card's wait not counted (``held``, the
 seconds the worker says it was held, kept as ``Run.held_s``). It says how long, what the run does or waits for, and whether it
 is quiet. A second one only if it goes quiet after the first; none after that. Nothing here stops a run for its time.
@@ -27,6 +33,8 @@ from .events import emit
 from .models import Run
 
 log = logging.getLogger(__name__)
+
+LIMIT_BEATS = 2
 
 
 def worked(run: Run, now=None) -> timedelta:
@@ -58,6 +66,17 @@ class Watch:
         self.held = 0.0
         self.told = False
         self.full: int | None = None  # what it held when the app ended it
+        self.refusals = 0  # the beats in a row that saw it stopped on the usage limit
+
+    @property
+    def limited(self) -> bool:
+        """The app ended it: it had stopped on the usage limit, and its process hadn't."""
+        return self.refusals >= LIMIT_BEATS
+
+    @property
+    def ended_it(self) -> bool:
+        """The app ended it for a limit of its own, never for a cancel."""
+        return self.limited or self.full is not None
 
     def resume(self) -> None:
         """Of a run whose worker is gone: what that one knew, read again from the row, the folder and the whole stream."""
@@ -78,7 +97,8 @@ class Watch:
             self.tail.update(self.run)
             self._keep(minutes=run_limits.minutes_for(self.run.project, self.run.kind), tokens=tokens)
             self._time()
-            return self._context(tokens)
+            self.refusals = self.refusals + 1 if self.tail.limit.stopped() is not None else 0
+            return not self.limited and self._context(tokens)
         except Exception:  # noqa: BLE001 - the heartbeat is what keeps the run alive
             log.exception("run %s: watching its limits failed", self.run.pk)
             return True

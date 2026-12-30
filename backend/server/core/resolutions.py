@@ -36,7 +36,8 @@ from django.utils import timezone
 from . import grants, instance_guard
 from .context_limit import REACHED
 from .events import emit
-from .models import Instance, Resolution, Run
+from .go_on import stands
+from .models import Instance, Project, Resolution, Run
 
 log = logging.getLogger(__name__)
 
@@ -69,13 +70,15 @@ def latest(instance: Instance) -> Resolution | None:
 
 
 def is_resolver(run: Run) -> bool:
-    """An executor run asked for resolve mode (its note's first line), or the resume of one that stopped on the usage
-    limit (JSW-47: it carries on the same resolve, and ends on the same marker)."""
+    """An executor run asked for resolve mode (its note's first line), or one that carries on such a run that stopped short
+    (JSW-47 after the usage limit, JSW-177 after any stop: the same resolve, ending on the same marker)."""
+    from .setup_runs import carries_on
+
     if run.kind != "executor":
         return False
     if (run.note or "").split("\n", 1)[0].strip() == MODE_LINE:
         return True
-    return run.limit_resume and run.revises is not None and run.revises.pk != run.pk and is_resolver(run.revises)
+    return carries_on(run.revises) and run.revises.pk != run.pk and is_resolver(run.revises)
 
 
 def resolver_marker(text: str) -> tuple[str, str]:
@@ -94,8 +97,9 @@ def resolver_marker(text: str) -> tuple[str, str]:
 
 
 def _limit_stopped(run: Run | None) -> bool:
-    """The resolution's run stopped on the usage limit (JSW-47): it waits for its resume, not failed."""
-    return run is not None and run.finished is not None and run.outcome == "limit_stopped"
+    """The resolution's run stopped on the usage limit (JSW-47): it waits for its resume, not failed. A resume that was
+    cancelled, or failed, before it started leaves it waiting (``go_on.stands``, JSW-177)."""
+    return run is not None and run.finished is not None and stands(run).outcome == "limit_stopped"
 
 
 def _conflict(instance: Instance) -> str:
@@ -124,13 +128,13 @@ def blocking(instance: Instance, *, review_of: Resolution | None = None) -> str:
     stopped = _limit_stopped(res.resolver_run if res.status == "resolving" else res.review_run)
     if res.status == "resolving":
         if stopped:
-            return (f"the agent resolving the merge conflict stopped on the usage limit (run {res.resolver_run_id}): "
+            return (f"the agent resolving the merge conflict stopped on the usage limit (run {stands(res.resolver_run).pk}): "
                     "resume it after the reset; nothing else starts until then")
         return f"the agent is resolving the merge conflict (run {res.resolver_run_id}): nothing else starts until then"
     if res.status == "reviewing":
         if review_of is not None and review_of.pk == res.pk:
             return ""
-        run = f" (run {res.review_run_id})" if res.review_run_id else ""
+        run = f" (run {stands(res.review_run).pk if stopped else res.review_run_id})" if res.review_run_id else ""
         if stopped:
             return (f"the merge conflict's resolution review stopped on the usage limit{run}: resume it after the "
                     "reset; nothing else starts until it approves")
@@ -157,7 +161,9 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     # finding 2); read before the lock: it is a subprocess (git fetches), never under a row lock.
     fresh = fresh_sensitive(instance) if grant is not None else None
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        # The project's lock before the worktree's, as queue_run below takes the two (JSW-177).
+        Project.objects.select_for_update(no_key=True).filter(pk=instance.project_id).first()
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         if not _conflict(instance):  # the machine's state (JSW-92)
             raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads it again)")
         current = latest(instance)
@@ -226,7 +232,7 @@ def lifted(instance_id: int, conflict: str) -> None:
             and any(mid_merge(path) for path in repo_dirs(instance, on_screen)):
         return
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").filter(pk=instance_id).first()
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").filter(pk=instance_id).first()
         if instance is None or instance.retired:
             return
         current = latest(instance)
@@ -288,7 +294,7 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
     """The resolver run ended: read the machine again for its issue, then queue the review or fail it."""
     from .conflicts import check_instance, live_instances
 
-    if run.outcome == "limit_stopped":  # an interruption (JSW-47): its resume carries the resolution on
+    if _limit_stopped(run):  # an interruption (JSW-47): its resume carries the resolution on
         return
     instance = Instance.objects.select_related("project").filter(pk=res.instance_id).first()
     if instance is None or instance.retired:
@@ -317,7 +323,7 @@ def _resolver_ended(res: Resolution, run: Run) -> None:
 
 
 def _review_ended(res: Resolution, run: Run) -> None:
-    if run.outcome == "limit_stopped":  # an interruption, not a verdict (JSW-47): its resume reviews on
+    if _limit_stopped(run):  # an interruption, not a verdict (JSW-47): its resume reviews on
         return
     if run.outcome == "approved":
         # Recorded only (JSW-92): no landing waits on it any more. Merge (or the agent's merge by policy) is asked again,
@@ -375,7 +381,7 @@ def review_again(instance: Instance, *, by: str) -> Resolution:
     if instance.retired:
         raise ResolutionRefused(instance.retired_refusal)
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         last = latest(instance)
         if last is None or last.status != "failed":
             raise ResolutionRefused("there is no resolution that wasn't approved to review again")

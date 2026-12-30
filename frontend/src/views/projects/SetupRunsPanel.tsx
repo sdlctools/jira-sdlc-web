@@ -21,9 +21,11 @@ import { reportNote } from "./followup";
 import { runBadge } from "./runActivityState";
 import RunProfileField, { RunCostLine, RunProfileText } from "./RunProfileField";
 import ProjectReleases from "./ProjectReleases";
+import { stoppedShort, useGoOnDraft } from "./goOn";
+import RunStopped from "./RunStopped";
 import SurveyDocument from "./SurveyDocument";
 import UnfinishedSubagents from "./UnfinishedSubagents";
-import { isLive, useSetupRun } from "./useSetupRun";
+import { isLive, isStopping, useSetupRun } from "./useSetupRun";
 
 const OUTCOME: Record<Exclude<SetupRun["outcome"], "">, StateBadgeState> = {
   written: "done", untried: "waiting", skipped: "done", not_written: "waiting",
@@ -94,7 +96,12 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
   const [profile, setProfile] = useState<number | null>(null);
   const [revising, setRevising] = useState(false);
   const [changes, setChanges] = useState("");
-  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, resume, resumeSubagents, slug } = follow;
+  const { run, entries, asks, live, error, busy, start, cancel, answer, revise, goOn, resume, resumeSubagents, slug } = follow;
+  // How it goes on, as the server says it (JSW-177): a step that stopped short has its box, one that finished takes changes.
+  const way = run !== null && !live ? run.go_on : null;
+  const noRoom = run?.room?.state === "none";
+  const stopped = run !== null && way !== null && stoppedShort(run) && !(run.outcome === "context_limit" && noRoom);
+  const [message, setMessage] = useGoOnDraft(run);
   // A decided question or permission is drawn under the tool call that raised it.
   const placed = useMemo(() => new Set(entries.flatMap((e) => (e.kind === "tool" && e.id !== "" ? [e.id] : []))), [entries]);
   const afterTool = (toolId: string) => {
@@ -120,12 +127,12 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
           <StateBadge state={OUTCOME[run.outcome]} label={t(`setup.runs.outcome.${run.outcome}`)} variant="text" testId={`${id}-outcome`} />
         )}
         <Box sx={{ flexGrow: 1 }} />
-        {staff && live && (
+        {staff && live && !isStopping(run) && (
           <Button variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={busy} data-testid={`${id}-cancel`}>
             {t("setup.runs.cancel")}
           </Button>
         )}
-        {staff && !live && run !== null && run.revisable && run.room?.state !== "none" && (
+        {staff && run !== null && run.revisable && way?.how === "changes" && !noRoom && (
           <Button variant="outlined" startIcon={<EditNoteRoundedIcon />} onClick={() => setRevising(true)} disabled={busy || othersLive} data-testid={`${id}-revise`}>
             {t("setup.runs.revise")}
           </Button>
@@ -174,13 +181,13 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
           )}
           <RunScheduled run={run} onResumeNow={staff ? () => void resume(true, run.revises ?? undefined) : undefined} disabled={busy} testId={`${id}-scheduled`} />
           <RunLimitNotice run={run} canResume={!live && run.resumable === true} disabled={!staff || busy} onResume={(now) => void resume(now)} testId={`${id}-limit`} />
-          <UnfinishedSubagents run={run} onAsk={!live && run.revisable ? resumeSubagents : undefined} disabled={!staff || busy} resumes={!live && run.resumable === true} testId={`${id}-unfinished`} />
+          <UnfinishedSubagents run={run} onAsk={!live && run.revisable ? resumeSubagents : undefined} disabled={!staff || busy} resumes={!live && (run.resumable === true || (stopped && run.revisable))} testId={`${id}-unfinished`} />
           {run.revises !== null && (
-            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t("setup.runs.revises", { id: run.revises })}</Typography>
+            <Typography variant="body2" sx={{ color: "text.secondary" }} data-testid={`${id}-revises`}>{t(run.continues === true ? "setup.runs.goOn.continues" : "setup.runs.revises", { id: run.revises })}</Typography>
           )}
           {run.note !== "" && (
             <Typography variant="body2" dir="auto" sx={{ whiteSpace: "pre-wrap" }} data-testid={`${id}-note`}>
-              {t(run.revises !== null ? "setup.runs.changesShown" : "setup.runs.noteShown", { note: run.note })}
+              {t(run.revises === null ? "setup.runs.noteShown" : run.continues === true ? "setup.runs.goOn.said" : "setup.runs.changesShown", { note: run.note })}
             </Typography>
           )}
           {run.pr_url !== "" && (
@@ -229,9 +236,24 @@ function RunStep({ kind, follow, staff, othersLive, repo }: StepProps) {
               <span dir="ltr">{run.marker}</span>
             </InlineAlert>
           )}
+          {stopped && (
+            <RunStopped
+              run={run}
+              acts
+              off={!staff || busy || othersLive}
+              message={message}
+              onMessage={setMessage}
+              onContinue={(said) => void goOn(said)}
+              onResume={(now) => void resume(now)}
+              testId={`${id}-stopped`}
+            />
+          )}
+          {!stopped && !noRoom && way !== null && way.how !== "start" && way.refused !== "" && (
+            <Typography variant="body2" dir="auto" sx={{ color: "text.secondary" }} data-testid={`${id}-refusal`}>{way.refused}</Typography>
+          )}
           {run.error !== "" && run.status !== "cancelled" && run.outcome !== "limit_stopped" && run.outcome !== "context_limit" && run.outcome !== "trial_failed" && (
             // A finished run with an error is one whose branch wasn't delivered (JSW-132): the skill's work is done.
-            <InlineAlert severity="error" title={t(run.status === "done" ? "setup.runs.notDelivered" : "setup.runs.failed")} testId={`${id}-error`}>
+            <InlineAlert severity="error" title={t(run.status === "done" ? "setup.runs.notDelivered" : run.started === null ? "setup.runs.neverStarted" : "setup.runs.failed")} testId={`${id}-error`}>
               <span dir="auto">{run.error}</span>
             </InlineAlert>
           )}

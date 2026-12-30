@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import type { SetupRun } from "../../api/setup";
 import type { StationRun } from "../../api/types";
 import { expectNoAxeViolations } from "../../test/axe";
-import { RUN_DEFAULTS } from "../../test/runs";
+import { RUN_DEFAULTS, served } from "../../test/runs";
 import AppThemeWithLang from "../../theme/AppThemeWithLang";
 import RunNumbers from "./RunNumbers";
 import { fromSetupRun, fromStationRun, tokensOf } from "./runNumbers";
@@ -13,7 +13,7 @@ import { fromSetupRun, fromStationRun, tokensOf } from "./runNumbers";
 const NOW = new Date("2026-11-30T10:20:00Z");
 const wrap = (node: ReactNode) => render(<AppThemeWithLang>{node}</AppThemeWithLang>);
 
-const run = (over: Partial<SetupRun> = {}): SetupRun => ({
+const run = (over: Partial<SetupRun> = {}): SetupRun => served({
   id: 223, kind: "executor", status: "running", requested_by: "s", note: "", created: "2026-11-30T10:00:00Z",
   started: "2026-11-30T10:00:00Z", finished: null, session_id: "s1", exit_code: null, outcome: "", marker: "", pr_url: "",
   cost_usd: null, error: "", waiting: 0, revises: null, revisable: false, issue_key: "JSW-56", checkout_path: "/w", instance: 1,

@@ -69,7 +69,7 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
   const [draft, setDraft] = useState<{ id: number; updated: string; value: Draft } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<"discard" | "stop" | null>(null);
+  const [confirm, setConfirm] = useState<"discard" | "stop" | "stopLimit" | null>(null);
   // Plan it's dialog (where and with which team, JSW-61), and a planned request's team change.
   const [dialog, setDialog] = useState<"plan" | "team" | null>(null);
 
@@ -194,6 +194,8 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
     </Stack>
   );
 
+  const way = req.run_detail?.go_on ?? null;
+  const comesBack = req.status === "failed" && way !== null && way.how === "continue" && way.refused === "";
   // Who may plan may change a planning or planned request's team (JSW-61).
   const teamChangeable = staff && (req.status === "planning" || req.status === "planned");
   const ended = (
@@ -218,11 +220,19 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
           {t("backlog.request.waiting")}
         </InlineAlert>
       )}
-      {req.waiting_for_reply && (
+      {req.can_stop && !req.waiting_for_reply && (
+        <InlineAlert severity="warning" title={t("backlog.request.limitTitle")} testId={`${testId}-limit`}>
+          {t("backlog.request.limit")}
+        </InlineAlert>
+      )}
+      {req.can_stop && (
         <Box>
-          <Button size="small" variant="outlined" color="error" onClick={() => setConfirm("stop")} disabled={off} data-testid={`${testId}-stop`}>{t("backlog.request.stop")}</Button>
+          <Button size="small" variant="outlined" color="error" onClick={() => setConfirm(req.waiting_for_reply ? "stop" : "stopLimit")} disabled={off} data-testid={`${testId}-stop`}>
+            {t(req.waiting_for_reply ? "backlog.request.stop" : "backlog.request.stopRequest")}
+          </Button>
         </Box>
       )}
+      {comesBack && <Typography variant="body2" data-testid={`${testId}-comes-back`}>{t("backlog.request.comesBack")}</Typography>}
       <Box>
         <Typography variant="subtitle2" component="h3">{t("backlog.request.items")}</Typography>
         <Box component="ol" sx={{ m: 0, paddingInlineStart: 3 }} data-testid={`${testId}-items`}>
@@ -246,7 +256,8 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
           initial={req.run_detail}
           staff={staff}
           startable={false}
-          readOnly={req.status !== "planning"}
+          // A failed request comes back with the run that goes on (JSW-177); a planned one's work is its issues' now.
+          readOnly={req.status !== "planning" && req.status !== "failed"}
           onChanged={() => setVersion((v) => v + 1)}
           testId={`${testId}-run`}
         />
@@ -292,7 +303,7 @@ export default function BacklogRequestPanel({ slug, id, items, staff, onChanged,
           const what = confirm;
           setConfirm(null);
           if (what === "discard") void act(() => discardBacklogRequest(slug, req.id));
-          if (what === "stop") void act(() => stopBacklogRequest(slug, req.id));
+          if (what === "stop" || what === "stopLimit") void act(() => stopBacklogRequest(slug, req.id));
         }}
         title={confirm === null ? "" : t(`backlog.request.confirm.${confirm}.title`)}
         message={confirm === null ? "" : t(`backlog.request.confirm.${confirm}.message`)}

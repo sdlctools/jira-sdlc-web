@@ -440,13 +440,14 @@ def sync_project_instances(project: Project) -> dict:
     now = timezone.now()
     events = []
     with transaction.atomic():
-        locked = Project.objects.select_for_update().filter(pk=project.pk).first()
+        locked = Project.objects.select_for_update(no_key=True).filter(pk=project.pk).first()
         # A refresh staff asked for (request_refresh) that this read answers: said once it is all read (JSW-42).
         answered = locked is not None and refreshing(locked)
         # The live rows only: a wiped or gone one is kept as it was, never read again (JSW-26). Locked, so a wipe
         # finishing now (it locks its row) waits for this transaction, or has retired the row before it is read here.
-        rows = {row.worktree_path: row for row in Instance.objects.select_for_update().filter(project=project, kind="issue")
-                .exclude(state__in=Instance.RETIRED)}
+        # ``of``: their order joins the project, whose lock would be a full one by it.
+        rows = {row.worktree_path: row for row in Instance.objects.select_for_update(of=("self",))
+                .filter(project=project, kind="issue").exclude(state__in=Instance.RETIRED)}
         # The same worktree by its real path (JSW-123): a converted playground's row keeps the path its make was told,
         # which may name the worktree another way (a symlink) than git's list does: it is that row, never a second one.
         by_real = {os.path.realpath(path): path for path in rows}

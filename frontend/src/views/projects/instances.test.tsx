@@ -58,7 +58,7 @@ import { PROFILES } from "../../test/profiles";
 import { appEvent, installEventSource, openEventStream, openStreams, setTabHidden } from "../../test/eventSource";
 import { LIVE_POLL_MS } from "../shared/pollPeriods";
 import { REFRESH_NOTE } from "./landingState";
-import { ASK_DEFAULTS, RUN_DEFAULTS } from "../../test/runs";
+import { ASK_DEFAULTS, RUN_DEFAULTS, served } from "../../test/runs";
 
 const PROJECT = {
   id: 1, slug: "cta", name: "Chess trainer", repo_path: "/p/cta", jira_key: "CTA", jira_url: "", statuses: [], kind: "single",
@@ -77,7 +77,7 @@ const instance = (over: Partial<Instance>): Instance => ({
   retired_at: null, retired_by: "", ops: null, read_only: "", merge: NO_MERGE, ...over,
 });
 
-const executorRun = (over: Partial<SetupRun>): SetupRun => ({
+const executorRun = (over: Partial<SetupRun>): SetupRun => served({
   id: 8, kind: "executor", status: "done", requested_by: "s", note: "", created: "2026-11-26T08:00:00Z",
   started: "2026-11-26T08:00:05Z", finished: "2026-11-26T08:20:00Z", session_id: "5e1d", exit_code: 0, outcome: "", marker: "",
   pr_url: "", cost_usd: 1.2, error: "", waiting: 0, revises: null, revisable: false, issue_key: "CTA-1",

@@ -41,7 +41,7 @@ from .qa import issue_state as qa_state
 from .machine import answer_of, waits_for_merge
 from .models import Conversation, Instance, InstanceOp, JiraIssue, Landing, Project, Run, RunAsk
 from .serializers import ConversationSerializer, InstanceSerializer, JiraIssueSerializer, done_status
-from .setup_runs import ISSUE_KINDS, LIVE, payload
+from .setup_runs import ISSUE_KINDS, LIVE, payloads
 
 KEY_RE = re.compile(r"^(?P<project>[A-Z][A-Z0-9_]*)-[0-9]+$")
 HISTORY = 20  # runs of each kind, and landings, the read lists (newest first)
@@ -85,10 +85,11 @@ def request_brief(project: Project, key: str) -> dict | None:
 def _latest_brief(run: Run, *, asking: bool, levels: dict) -> dict:
     """The Active row's run: its kind, status and times, and (JSW-47) what its stream last showed, quiet minutes, a
     limit stop and a scheduled resume's not-before time; ``levels``, the context warnings', as the run's own JSON."""
-    from . import run_activity, run_watch
+    from . import run_activity, run_again, run_watch
 
     return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "started": run.started,
             "outcome": run.outcome, "activity": run.activity or {}, "context_levels": levels,
+            "cancelled_by": run_again.cancelled_by(run),
             "last_line_at": run.last_line_at,
             "quiet_min": run_activity.quiet_min(run, waiting=asking) if run.status == "running" else None,
             "limit": run_activity.limit_payload(run), "not_before": run.not_before,
@@ -148,7 +149,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
     instances = list(project.instances.filter(issue_key=key).order_by("-created", "-pk"))
     instances.sort(key=lambda i: i.retired)  # the live one first, then the wiped and gone ones, newest first (JSW-26)
     shown = next((i for i in instances if i.pk == instance_id), instances[0] if instances else None)
-    by_kind = {kind: list(project.runs.filter(kind=kind, issue_key=key).select_related("profile")
+    by_kind = {kind: list(project.runs.filter(kind=kind, issue_key=key).select_related("profile", "instance", "revises")
                           .order_by("-created", "-pk")[:HISTORY]) for kind in ISSUE_KINDS}
     assigner = assigner_runs_of(project, key)[:HISTORY]
     landings = list(project.landings.filter(issue_key=key).order_by("-created", "-pk")[:HISTORY])
@@ -187,7 +188,7 @@ def issue_work(key: str, instance_id: int | None = None) -> dict | None:
         "parent_kind": kind_of(project, issue.parent_key) if issue is not None and issue.parent_key else "",
         "instances": InstanceSerializer(instances, many=True, context=context).data,
         "shown": shown.pk if shown is not None else None,
-        "runs": {"assigner": [payload(r) for r in assigner], **{k: [payload(r) for r in v] for k, v in by_kind.items()}},
+        "runs": {"assigner": payloads(assigner), **{k: payloads(v) for k, v in by_kind.items()}},
         "landings": [landing_payload(landing) for landing in landings],
         "conversations": ConversationSerializer(conversations, many=True).data,
         "where": _where(shown, [*by_kind["executor"], *by_kind["reviewer"]], landings),

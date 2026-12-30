@@ -45,7 +45,7 @@ const PROJECT = { id: 1, slug: "cta", name: "Chess trainer", jira_key: "CTA", ji
 const EPIC = { key: "CTA-50", summary: "Openings", status: "In Progress", status_category: "indeterminate" } as EpicRow;
 const REQUEST: BacklogRequestDetail = {
   id: 12, epic: { key: "CTA-50", summary: "Openings" }, project: "cta", title: "Add a dark mode", text: "Add a dark mode\n\nIn Appearance.",
-  text_max: 64000, status: "planning", items: [], run: 30, current_run: 30, waiting_for_reply: false, issue_keys: [], issues: [],
+  text_max: 64000, status: "planning", items: [], run: 30, current_run: 30, waiting_for_reply: false, can_stop: false, issue_keys: [], issues: [],
   error: "", by: "s", team: { id: 8, name: "beta" }, team_changes: [], created: "2026-12-16T10:00:00Z", updated: "2026-12-16T10:00:00Z",
   run_detail: null, history: [],
 };

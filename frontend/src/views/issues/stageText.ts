@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 
 import type { IssueStage } from "../../api/types";
 import type { StageStepperState } from "../../design-system/components/navigation";
+import { limitLabel } from "../projects/runActivityState";
 
 /** The issue's stages (JSW-57) as the strip shows them: pure, so a unit test reads them without rendering. */
 
@@ -30,6 +31,8 @@ export function visualState(stage: IssueStage): StageStepperState {
   if (stage.state === "done") return stage.tone === "warning" ? "warning" : "done";
   if (stage.state === "now") {
     if (stage.tone === "failed") return "failed";
+    // A run that stopped, with nothing to press: its worktree is gone. While its process still ends, it is under way.
+    if (stage.action === "" && stage.stopped != null && stage.run?.finished != null) return "warning";
     if (stage.action === "" || (stage.doing !== "" && stage.action !== "answer" && stage.action !== "station")) return "running";
     return "warning";
   }
@@ -50,6 +53,12 @@ export function actionText(stage: IssueStage, t: TFunction): string {
         : t("issue.stages.action.merge", { prs: stage.prs.map((p) => `#${p.number}`).join(", ") });
     default: return t(`issue.stages.action.${stage.action}`);
   }
+}
+
+/** What stopped the now stage's run, which is no failure (JSW-177): the usage limit and when it resets, or who cancelled it. */
+export function stoppedText(stopped: NonNullable<IssueStage["stopped"]>, when: (at: string) => string, t: TFunction): string {
+  if (stopped.why === "limit") return limitLabel({ limit: { window: "", resets_at: stopped.resets_at } }, when, t);
+  return stopped.by !== "" ? t("setup.runs.goOn.stoppedBy", { name: stopped.by }) : t("setup.runs.goOn.stopped");
 }
 
 /** Why a stage is skipped or unknown, or how a done one was done ("" when nothing is to say). */

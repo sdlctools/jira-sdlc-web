@@ -79,7 +79,7 @@ describe("a turn that went on without its subagents", () => {
   it("leaves the press to the run's own resume when the turn stopped on the limit itself", async () => {
     chat([chatTurn({ outcome: "limit_stopped", status: "failed", reply: "", resumable: true, limit: { window: "five_hour", resets_at: null }, unfinished_subagents: TWO })]);
     const notice = await screen.findByTestId("chat-turn-60-unfinished");
-    expect(notice).toHaveTextContent("Resuming the run asks the session to resume them.");
+    expect(notice).toHaveTextContent("When the run goes on, its session is asked to resume them.");
     expect(within(notice).queryByRole("button")).toBeNull();
     expect(screen.getByTestId("chat-turn-60-limit-resume")).toBeEnabled();
   });

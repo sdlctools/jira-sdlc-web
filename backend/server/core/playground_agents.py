@@ -123,18 +123,23 @@ def _holding(leads: list[_Lead]) -> list[dict]:
             for lead in leads for one in lead.roots if lead.state(one) == "working"]
 
 
-def _refusal(holding: list[dict]) -> str:
+def _refusal(holding: list[dict], instead: str = "go on anyway") -> str:
     if not holding:
         return ""
     first = holding[0]
     what = f"{first['description'] or first['id']}, started by {first['lead'] or 'a lead'}"
     more = f" and {len(holding) - 1} more" if len(holding) > 1 else ""
-    return f"a subagent is working in this worktree ({what}{more}): wait for it to end, or go on anyway"
+    return f"a subagent is working in this worktree ({what}{more}): wait for it to end, or {instead}"
 
 
-def refusal(instance: Instance) -> str:
-    """Why a message, a Convert or a Discard waits now for a linked subagent ("": for none); the asker may go on."""
-    return _refusal(_holding(_linked(instance)))
+# What a turn's own buttons (Resume, Ask to resume its subagents) can't do beside one at work, and a message can.
+INSTEAD = "send the chat a message anyway"
+
+
+def refusal(instance: Instance, instead: str = "go on anyway") -> str:
+    """Why a message, a Convert or a Discard waits now for a linked subagent ("": for none); the asker may go on. ``instead``:
+    what the asker can do, where that isn't it."""
+    return _refusal(_holding(_linked(instance)), instead)
 
 
 # --- what isn't --------------------------------------------------------------------------------------------------------

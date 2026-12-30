@@ -85,6 +85,13 @@ def write(path: Path, records, *, tail: str = "", mtime: datetime | None = None)
     return path
 
 
+def conversation(cwd: str, session: str) -> None:
+    """A session's own transcript, there and empty: Claude Code hasn't deleted it."""
+    path = folder(cwd, session).with_name(f"{session}.jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
 def subagent(cwd: str, session: str, agent: str, script: Script, *, meta: dict | None = None, finished=True, mtime=None,
              tail: str = "") -> Path:
     """One subagent's two files. ``meta`` None: no meta file; ``mtime``: its last line's time unless given."""

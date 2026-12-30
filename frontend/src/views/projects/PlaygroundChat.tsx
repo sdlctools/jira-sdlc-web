@@ -39,7 +39,7 @@ import { pastedPictures, PICTURE_MAX_MB, PICTURE_TYPES, PICTURES_MAX, usePending
 import { RunActivityLine, RunLimitNotice, RunNotices } from "./RunActivity";
 import { RoomNote } from "./RunContextLimit";
 import { runBadge } from "./runActivityState";
-import { isLive, useRun } from "./useSetupRun";
+import { isLive, isStopping, told, useRun } from "./useSetupRun";
 import TurnWords from "./TurnWords";
 import UnfinishedSubagents from "./UnfinishedSubagents";
 import { useOpenChat, type OpenChat, type OpenChatRead } from "./useOpenChat";
@@ -528,7 +528,8 @@ function TurnUnfinished({ slug, turn, ask, resumes = false, testId }: { slug: st
   return (
     <UnfinishedSubagents
       run={turn}
-      onAsk={ask === undefined ? undefined : () => askToResumeSubagents(slug, turn.id).then(ask.done)}
+      chat
+      onAsk={ask === undefined ? undefined : () => askToResumeSubagents(slug, turn.id, ...told(turn)).then(ask.done)}
       disabled={ask?.disabled}
       why={ask?.why}
       resumes={resumes}
@@ -612,7 +613,7 @@ function LatestTurn({ slug, instanceId, turn, staff, when, onEnded, ask, agents,
       turn={current}
       when={when}
       testId={testId}
-      actions={live && (
+      actions={live && !isStopping(run) && (
         <Button size="small" variant="outlined" color="error" startIcon={<StopRoundedIcon />} onClick={() => setStopping(true)} disabled={!staff || busy} data-testid={`${testId}-cancel`}>
           {t("playgrounds.chat.stop")}
         </Button>

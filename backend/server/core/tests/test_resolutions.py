@@ -19,7 +19,7 @@ from rest_framework.test import APIClient
 from core import conflicts, grants, landing as landings, resolutions
 from core.landing import queue_landing, refusal, run_landing
 from core.machine import answer_of
-from core.models import Event, Grant, Instance, Landing, Resolution
+from core.models import Event, Grant, Instance, Landing, Resolution, Run
 from core.serializers import InstanceSerializer
 from core.setup_runs import reviewed_heads
 from core.tests.test_instances import GIT, _git, home, staff  # noqa: F401 - fixtures
@@ -471,3 +471,49 @@ def test_a_resolver_stopped_on_the_limit_keeps_its_resolution_and_its_resume_car
     _finish(resumed, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
     res.refresh_from_db()
     assert res.status == "reviewing" and res.review_run is not None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("role", ["resolver", "review"])
+def test_a_resume_cancelled_before_it_started_leaves_the_resolution_waiting(project, gh, role):  # noqa: F811
+    """JSW-177: it is passed over. The resolution waits for the run that stopped on the limit, and that one's next resume
+    carries it on."""
+    from core.setup_runs import cancel_run, queue_resume
+
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    _read(one)
+    res = resolutions.start(one, by="s")
+    if role == "review":
+        _resolve(gh)
+        _finish(res.resolver_run, outcome="resolved", marker="CONFLICT RESOLVED .@abc1234")
+        res.refresh_from_db()
+    run = getattr(res, f"{role}_run")
+    Run.objects.filter(pk=run.pk).update(session_id="sess-1", limit_window="five_hour",
+                                         limit_resets_at=timezone.now() + timedelta(hours=1))
+    run.refresh_from_db()
+    _finish(run, outcome="limit_stopped", marker="", status="failed")
+    waits = "resolving" if role == "resolver" else "reviewing"
+    first = queue_resume(run, by="s")
+    first = cancel_run(first, by="s")
+    resolutions.advance(project)
+    res.refresh_from_db()
+    assert (res.status, getattr(res, f"{role}_run_id")) == (waits, first.pk)
+    assert f"stopped on the usage limit (run {run.pk})" in resolutions.blocking(one)
+    second = queue_resume(first, by="s")  # from the run the page shows
+    res.refresh_from_db()
+    assert second.revises_id == run.pk and getattr(res, f"{role}_run_id") == second.pk and res.status == waits
+
+
+@pytest.mark.django_db
+def test_a_cancelled_resolver_ends_its_resolution_as_a_failed_one_does(project, gh):  # noqa: F811
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    _pause(gh)
+    _read(one)
+    res = resolutions.start(one, by="s")
+    Run.objects.filter(pk=res.resolver_run_id).update(session_id="sess-1", pid=4_194_304, error="cancelled by ada")
+    _finish(Run.objects.get(pk=res.resolver_run_id), outcome="", marker="", status="cancelled")
+    res.refresh_from_db()
+    assert (res.status, res.error) == ("failed", f"the resolver run {res.resolver_run_id} cancelled: cancelled by ada")

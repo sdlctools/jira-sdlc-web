@@ -184,7 +184,7 @@ def refusal(instance: Instance, action: str) -> str:
 
 
 def wipe_refusal(instance: Instance) -> str:
-    from .setup_runs import HOLDS_WORKTREE, JOB_KINDS, LIVE
+    from .setup_runs import HOLDS_WORKTREE, JOB_KINDS
 
     if instance.retired:
         return instance.retired_refusal
@@ -209,10 +209,10 @@ def wipe_refusal(instance: Instance) -> str:
         return "its worktree is gone"
     if os.path.realpath(instance.worktree_path) == os.path.realpath(instance.project.repo_path):
         return "this is the main checkout"
-    busy = instance.project.runs.filter(status__in=LIVE, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
+    busy = instance.project.runs.filter(liveness.BUSY, kind__in=(*HOLDS_WORKTREE, *JOB_KINDS),
                                         checkout_path=instance.worktree_path).first()
     if busy is not None:
-        return f"a {busy.get_kind_display()} run is {busy.status} in this worktree (run {busy.pk})"
+        return f"a {busy.get_kind_display()} run is {liveness.standing(busy)} in this worktree (run {busy.pk})"
     from .merge_screen import open_session_refusal
 
     return open_session_refusal(instance)  # a merge open on the merge screen (JSW-34)
@@ -241,7 +241,7 @@ def queue_op(instance: Instance, action: str, *, by: str, anyway: bool = False) 
 
         held = agents_refusal(instance)  # it reads files: before the transaction
     with transaction.atomic():
-        instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
+        instance = Instance.objects.select_for_update(of=("self",)).select_related("project").get(pk=instance.pk)
         liveness.expire(instance.ops.all())  # a lost op (core.liveness) never blocks the next one
         if action in ACTIONS:  # 403 (JSW-126); refusal() says it too
             instance_guard.refuse(f"{action} an instance", key=instance.issue_key,
@@ -947,7 +947,7 @@ def wipe_unmade(op: InstanceOp) -> dict:
 def run_op(op_id: int) -> dict:
     """Run a queued op once (one no longer queued is left alone); its summary."""
     with transaction.atomic():
-        op = InstanceOp.objects.select_for_update().select_related("instance__project").filter(pk=op_id).first()
+        op = InstanceOp.objects.select_for_update(of=("self",)).select_related("instance__project").filter(pk=op_id).first()
         if op is None or op.status != "queued":
             return {"skipped": True}
         op.status, op.started = "running", timezone.now()
@@ -970,7 +970,8 @@ def run_op(op_id: int) -> dict:
         except Exception:  # noqa: BLE001 - the op's outcome is kept even when the read fails
             seen = None
     with transaction.atomic():
-        op = InstanceOp.objects.select_for_update().filter(pk=op.pk).first()
+        # The op's row, then the worktree's: never the project's, which its order joins (JSW-177).
+        op = InstanceOp.objects.select_for_update(of=("self",)).filter(pk=op.pk).first()
         if op is None or op.status != "running":  # ended elsewhere (core.liveness)
             return {"skipped": True}
         op.status, op.error, op.finished = ("failed" if error else "done"), error[:2000], timezone.now()

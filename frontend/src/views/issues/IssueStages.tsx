@@ -21,7 +21,7 @@ import type { When } from "../projects/instanceState";
 import { browseUrl } from "../shared/issueRows";
 import { StationChip } from "../shared/StationRuns";
 import { useLoad } from "../shared/useLoad";
-import { actionText, clip, reasonText, tabOf, visualState } from "./stageText";
+import { actionText, clip, reasonText, stoppedText, tabOf, visualState } from "./stageText";
 import { whoText } from "./whoText";
 
 const STATES: readonly StageStepperState[] = ["done", "running", "failed", "warning", "waiting", "skipped", "unknown"];
@@ -38,6 +38,9 @@ function Detail({ stage, when, testId }: { stage: IssueStage; when: When; testId
   if (stage.state === "done" || stage.state === "now") {
     const doing = stage.state === "now" ? doingText(stage, t, when) : "";
     if (doing !== "") parts.push(<span key="doing">{doing}</span>);
+    if (stage.state === "now" && stage.stopped != null && stage.stopped.why !== "full") {
+      parts.push(<span key="stopped" dir="auto" data-testid={`${testId}-stopped`}>{stoppedText(stage.stopped, when, t)}</span>);
+    }
     if (stage.state === "done" && stage.at !== null) parts.push(<span key="at" dir="ltr">{when(stage.at)}</span>);
     const who = stage.state === "done" ? whoText(stage.who, t) : "";
     if (who !== "") parts.push(<span key="who" dir="auto" data-testid={`${testId}-who`}>{who}</span>);

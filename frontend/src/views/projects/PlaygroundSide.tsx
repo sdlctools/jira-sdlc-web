@@ -15,7 +15,7 @@ import InstanceStack from "./InstanceStack";
 import { opLive, type When } from "./instanceState";
 import PlaygroundChanges, { PlaygroundGitHub, type ChangesRead } from "./PlaygroundChanges";
 import PlaygroundServices from "./PlaygroundServices";
-import type { GoOnDraft } from "./RunStopped";
+import type { GoOnDraft } from "./goOn";
 import { isLive, useNewestConvert } from "./useSetupRun";
 
 const SIDE_TABS = ["stack", "changes", "github", "convert"] as const;

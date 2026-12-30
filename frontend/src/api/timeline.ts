@@ -31,6 +31,8 @@ export type TimelineRun = {
   interrupted: "" | "limit" | "full" | "lost" | "cancelled" | "copied";
   cancelled_by: string;
   revises: number | null;
+  /** It carries on the run it revises, which had stopped short (JSW-177). */
+  continues?: boolean;
   limit_resume: boolean;
   not_before: string | null;
   limit: RunLimit | null;

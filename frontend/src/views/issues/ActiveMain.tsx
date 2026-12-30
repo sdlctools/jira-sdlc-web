@@ -231,7 +231,8 @@ function Group({ group, rows, heading = true, activity = {} }: { group: GroupId;
   const runStatus = (run: LatestRun) =>
     run.outcome === "limit_stopped"
       ? run.limit?.resets_at ? t("active.runLimit", { when: when(run.limit.resets_at) }) : t("active.runLimitUnknown")
-      : run.outcome === "context_limit" ? t("setup.runs.contextLimit.reached") : t(`setup.runs.status.${run.status}`);
+      : run.outcome === "context_limit" ? t("setup.runs.contextLimit.reached")
+        : run.status === "cancelled" && (run.cancelled_by ?? "") !== "" ? t("active.runCancelled", { name: run.cancelled_by }) : t(`setup.runs.status.${run.status}`);
   // The beat patched in since the page was read, unless the page was read after it: then the page knows more. None on a
   // station's row: its run's id is the station's own, which a run of this hub's can have too, and its beats don't come here.
   const beatOf = (r: ActiveIssue, run: LatestRun) => {

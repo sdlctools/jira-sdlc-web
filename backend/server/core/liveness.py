@@ -16,7 +16,8 @@ worktree; a lost op disables every button of its instance. This module notices, 
 Silence counts only while the database was up (``database_since``): with Postgres down nobody could beat, and Dagster could
 hold nothing, so the clocks of every row start again when it does.
 
-**A run whose stream holds its end isn't lost** (``ended_unseen``): it finished, and only its worker wasn't there to record
+**A run whose stream holds its end isn't lost** (``ended_unseen``): it finished, or stopped on the usage limit, whatever its
+process still did, and only its worker wasn't there to record
 it (the database was down just then, Dagster was stopped). The sweep ends it from its stream, as its worker would have, with
 its report, outcome and cost (``setup_runs.end_unwatched``). The queue functions leave it to the sweep: that end reads GitHub.
 
@@ -24,8 +25,12 @@ A lost row finishes ``failed`` with the reason in ``error`` and its ``*.finished
 cancelled one keeps its status and error, and gets ``finished``; a landing whose set had merged is ``done``,
 ``_finish_landing``). A lost run's process group is
 killed first, but only when ``/proc/<pid>/cmdline`` still names the run's own MCP config (a pid
-on its own word could be anyone's by now); its asks expire and its MCP config (it holds the run's
+on its own word could be anyone's by now), and by that process's start from there on (``worker_proc.kill_group``: a number
+given out again meanwhile is never hit); its asks expire and its MCP config (it holds the run's
 token) is removed.
+
+**A cancelled run holds what it works in until it has finished** (``BUSY``, JSW-177): its status says cancelled at once, but its
+process ends on its next beat and its end is recorded after that. Whoever asks whether a worktree is free asks that.
 
 A ``paused`` ``Landing`` (JSW-33: it met a merge conflict and waits for its resolution) isn't live: no Dagster run
 holds it, so nothing here expires it; a new landing carries it on (``core.resolutions.resume``).
@@ -62,9 +67,10 @@ import logging
 from datetime import timedelta
 
 from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
-from . import asks, worker_proc
+from . import worker_proc  # and the asks where they are used: they lead to the jobs, which read this module
 from .events import emit
 from .models import InstanceOp, Landing, Project, Run, SetupAction, StatusCheck, StoryAction
 
@@ -76,6 +82,9 @@ RUNNING_LOST_AFTER = timedelta(seconds=45)
 PROCESS_GONE_AFTER = timedelta(seconds=30)
 KILL_GRACE_S = 5.0
 LIVE = ("queued", "running")
+STOPPING = "still stopping"
+# The runs that hold what they work in: queued, running, or cancelled with the process still ending (JSW-177).
+BUSY = Q(status__in=LIVE) | Q(status="cancelled", finished__isnull=True)
 # How each of ``lost``'s reasons starts: a row it finished keeps its reason in ``error``, which ``was_lost`` reads back.
 LOST_RUNNING = "lost: "
 NEVER_STARTED = "never started within "
@@ -127,6 +136,24 @@ def beat(model, pk: int):
         reconnect_if_broken()
         return model.objects.filter(pk=pk, status="running").update(heartbeat_at=timezone.now()) == 1
     return beat_now
+
+
+def beat_ending(run: Run) -> None:
+    """The heartbeat of a run whose process is gone and whose end is being read, a cancelled one's too: until that is
+    recorded, a sweep that found it silent would finish the row without it."""
+    reconnect_if_broken()
+    Run.objects.filter(pk=run.pk, status__in=("running", "cancelled"), finished__isnull=True).update(
+        heartbeat_at=timezone.now())
+
+
+def is_busy(run: Run) -> bool:
+    """``BUSY``, of a row already read."""
+    return run.status in LIVE or (run.status == "cancelled" and run.finished is None)
+
+
+def standing(run: Run) -> str:
+    """A busy run in a word: ``queued``, ``running`` or ``still stopping``."""
+    return STOPPING if run.status == "cancelled" else run.status
 
 
 def reconnect_if_broken() -> None:
@@ -196,27 +223,33 @@ def unfinished_cancel(run: Run, now=None) -> bool:
 
 def ended_unseen(run: Run) -> bool:
     """A run its worker no longer beats (``lost``'s rule) whose stream holds its end: it finished, unseen."""
-    from .run_activity import ended
+    from .run_activity import ended, limit_stop
     from .setup_runs import run_dir
 
-    return run.status == "running" and bool(lost(run)) and ended(run_dir(run) / "stream.jsonl")
+    if run.status != "running" or not lost(run):
+        return False
+    stream = run_dir(run) / "stream.jsonl"
+    return ended(stream) or limit_stop(stream) is not None
 
 
 def kill(run: Run) -> bool:
     """Kill the run's process group, when its pid still names the run's own process; whether it did."""
-    if not process_alive(run):
+    start = worker_proc.own_start(run.pid, run_marker(run)) if run.pid else None
+    if start is None:
         return False
-    return worker_proc.kill_group(run.pid, grace_s=KILL_GRACE_S)
+    return worker_proc.kill_group(run.pid, start=start, grace_s=KILL_GRACE_S)
 
 
 # --- finishing a lost row ------------------------------------------------------------------------
 
 
 def _finish_run(pk: int) -> str | None:
+    from . import asks
     from .setup_runs import event, run_dir
 
     with transaction.atomic():
-        run = Run.objects.select_for_update().filter(pk=pk).first()
+        # ``of``: a row's order joins its project, whose row an event of any other act needs at its commit (JSW-177).
+        run = Run.objects.select_for_update(of=("self",)).filter(pk=pk).first()
         if run is None:
             return None
         now = timezone.now()
@@ -237,7 +270,7 @@ def _finish_run(pk: int) -> str | None:
 def _finish_simple(model, event: str, extra):
     def finish(pk: int) -> str | None:
         with transaction.atomic():
-            row = model.objects.select_for_update().filter(pk=pk).first()
+            row = model.objects.select_for_update(of=("self",)).filter(pk=pk).first()  # as in _finish_run
             if row is None or not (reason := lost(row)):
                 return None
             row.status, row.finished, row.error = "failed", timezone.now(), reason
@@ -361,6 +394,7 @@ def fail_copied_live() -> dict[str, int]:
     beating the main database. ``{model name: rows}``."""
     from django.db import connection
 
+    from . import asks
     from .setup_runs import event
 
     now, done, events = timezone.now(), {}, []
@@ -418,7 +452,7 @@ def live_work() -> list[tuple[str, int, str]]:
     for model in RESTART_LOSES:
         rows = model.objects.filter(status__in=LIVE)
         if model is Run:
-            rows |= Run.objects.filter(status="cancelled", finished__isnull=True)
+            rows = Run.objects.filter(BUSY)
         work += [(model.__name__, row.pk, _work_label(row)) for row in rows.order_by("pk")
                  if not lost(row) and not (model is Run and unfinished_cancel(row))]
     return work
@@ -453,6 +487,7 @@ def sweep(project: Project) -> dict:
 
     A lost op may have left its instance other than the row says (a start that got halfway): the
     project's instances are read again. A refresh asked for and never run is dropped (``refresh_lost``)."""
+    from . import asks
     from .instances import request_refresh
 
     found = {

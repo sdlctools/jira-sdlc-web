@@ -96,31 +96,37 @@ def of_run(run: Run) -> list[dict]:
     return [] if run.status in LIVE else unfinished(session_runs(run)).get(run.pk, [])
 
 
-def to_resume(run: Run, *, lost: bool = False) -> list[Standing]:
+def to_resume(run: Run) -> list[Standing]:
     """The subagents a session that ``run`` was the last of is asked to resume: every one the limit stopped, in whichever
-    of its runs; with ``lost`` (the app lost ``run``) those cut off with it too, never those an earlier Stop cut off."""
+    of its runs, and those cut off with ``run`` as its process ended (JSW-177: at the limit too, or by a cancel), never those
+    cut off with an earlier one."""
     return [one for one in of_session(session_runs(run))
-            if one.state == "limit" or (lost and one.state == "lost" and one.worked == run.pk)]
+            if one.state == "limit" or (one.state == "lost" and one.worked == run.pk)]
 
 
-def ask(run: Run, *, by: str, agent=None) -> Run:
-    """The one press: ``run``'s session asked to resume its subagents the limit stopped. :class:`setup_runs.RunRefused`
+def ask(run: Run, *, by: str, agent=None, little_room: bool = False) -> Run:
+    """The one press: ``run``'s session asked to resume its subagents the limit stopped. ``little_room``: also in a
+    conversation with little room left, which whoever presses was told (backlog 1148). :class:`setup_runs.RunRefused`
     with the reason."""
-    from . import instance_guard, playground_chat, setup_runs
+    from . import go_on, instance_guard, playground_agents, playground_chat, setup_runs
     from .run_again import subagents_request
 
     instance_guard.refuse("ask a session to resume its subagents", key=run.issue_key)
     if run.status in LIVE:
         raise setup_runs.RunRefused(f"run {run.pk} is {run.status}: wait for it to end")
-    if run.outcome == "limit_stopped" and session_runs(run)[-1:] == [run]:
+    way = go_on.answer(run)
+    if way.run == run and way.how == go_on.RESUME:
         raise setup_runs.RunRefused(f"run {run.pk} stopped on the usage limit itself: resume it, and it is asked the same")
-    if not (request := subagents_request(to_resume(run))):
+    if not (request := subagents_request([one for one in to_resume(run) if one.state == "limit"])):
         raise setup_runs.RunRefused(f"none of run {run.pk}'s subagents is stopped on the usage limit")
     if run.kind != setup_runs.PLAYGROUND:
-        return setup_runs.queue_revision(run, by=by, note=request, agent=agent)
+        return setup_runs.queue_revision(run, by=by, note=request, agent=agent, little_room=little_room)
     if run.instance is None:
         raise setup_runs.RunRefused("its playground is gone")
+    if reason := playground_agents.refusal(run.instance, playground_agents.INSTEAD):
+        raise setup_runs.RunRefused(reason)
     try:
-        return playground_chat.say(run.instance, request, by=by, agent=agent, chat=playground_chat.chat_of(run))
+        return playground_chat.say(run.instance, request, by=by, agent=agent, chat=playground_chat.chat_of(run),
+                                   little_room=little_room)
     except playground_chat.ChatRefused as exc:
         raise setup_runs.RunRefused(str(exc)) from None

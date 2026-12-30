@@ -1,10 +1,10 @@
 import type { ChatSummary, ChatTurn, PlaygroundChat } from "../api/types";
-import { RUN_DEFAULTS } from "./runs";
+import { RUN_DEFAULTS, served } from "./runs";
 
 const AT = "2026-12-22T10:00:00Z";
 
 /** A turn of a playground's chat (JSW-124), ended with its reply unless said otherwise. */
-export const chatTurn = (over: Partial<ChatTurn>): ChatTurn => ({
+export const chatTurn = (over: Partial<ChatTurn>): ChatTurn => served({
   id: 60, chat: 60, kind: "playground", status: "done", requested_by: "s", note: "Move the tabs to the left.", created: AT,
   started: AT, finished: AT, session_id: "5e1d", exit_code: 0, outcome: "", marker: "", pr_url: "", cost_usd: 0.4,
   error: "", waiting: 0, revises: null, revisable: false, issue_key: "", checkout_path: "/w/worktree-playground-tab-layout",

@@ -90,6 +90,8 @@ export type BacklogRequest = {
   /** The newest run of its run's revision chain: the one a reply resumed. */
   current_run: number | null;
   waiting_for_reply: boolean;
+  /** Its planning run waits for a reply, or stopped on the usage limit, and nobody has to go on with it: Stop ends the request. */
+  can_stop: boolean;
   issue_keys: string[];
   issues: PlannedIssue[];
   error: string;

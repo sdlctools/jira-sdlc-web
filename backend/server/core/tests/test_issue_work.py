@@ -6,7 +6,7 @@ import pytest
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from core import landing
+from core import go_on, landing
 from core.models import ClaudeConversation, Instance, InstanceOp, JiraIssue, Landing, MachineAnswer, Project, Run, RunAsk
 
 
@@ -225,3 +225,20 @@ def test_issues_with_no_stack_and_no_run_are_quiet(project):
     rows = {r["key"]: r["group"] for r in _get("/api/v1/active/").json()["rows"]}
     assert rows == {"APP-2": "rest", "APP-3": "rest", "APP-1": "quiet"}
     assert [r["key"] for r in _get("/api/v1/active/").json()["rows"]][-1] == "APP-1"
+
+
+@pytest.mark.django_db
+def test_an_issue_with_many_runs_reads_how_they_go_on_once(project, tmp_path, monkeypatch):
+    """JSW-177: the runs of one kind in one worktree are one line, however many are shown."""
+    instance = Instance.objects.create(project=project, worktree_path=str(tmp_path), branch="feature/APP-9-x", issue_key="APP-9",
+                                       n=9, state="stopped", checked_at=timezone.now())
+    asked, read = [], go_on.read_line
+    monkeypatch.setattr(go_on, "read_line", lambda run, *a: asked.append(run.pk) or read(run, *a))
+    for i in range(8):
+        Run.objects.create(project=project, kind="executor", instance=instance, issue_key="APP-9", checkout_path=str(tmp_path),
+                           status="done", session_id=f"s{i}", pid=4_194_304, finished=timezone.now())
+    work = APIClient().get("/api/v1/issues/APP-9/work/").json()
+    assert len(asked) <= 2 and len(work["runs"]["executor"]) == 8  # the list's, and the worktree's own latest run
+    latest, *before = work["runs"]["executor"]
+    assert latest["go_on"] == {"from": latest["id"], "how": "changes", "refused": ""}
+    assert all(run["go_on"]["refused"] == f"run {latest['id']} came after run {run['id']}: go on from that one" for run in before)
