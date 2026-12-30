@@ -19,7 +19,7 @@ from django.db import connection
 from django.utils import timezone
 
 from core import backlog, instance_ops, jobs, landing, liveness, merge_screen, run_again, run_watch, setup_runs, usage_limit, worker_proc
-from core.models import BacklogItem, Event, InstanceOp, Landing, Resolution, Run
+from core.models import BacklogItem, Event, Instance, InstanceOp, Landing, Resolution, Run
 from core.setup_runs import RunRefused, cancel_run, queue_assigner, queue_executor, queue_resume, run_setup
 from core.tests.test_executor_runs import instance, synced  # noqa: F401 - fixtures
 from core.tests.test_jobs import GONE, agent, end, proposed_and_run
@@ -231,6 +231,62 @@ def test_nothing_goes_on_beside_what_holds_its_worktree(project, instance, fake,
     with pytest.raises(RunRefused, match=why):
         queue_resume(run, by="s")
     assert not run.revisions.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("act", ["wipe", "landing"])
+@pytest.mark.parametrize("new", [False, True])
+def test_what_takes_the_worktree_in_the_same_second_sees_the_run(project, instance, fake, monkeypatch, act, new):  # noqa: F811
+    """The run has looked, and its row isn't there yet: a wipe or a landing asked for right then waits for it."""
+    run, said, owner = stopped(instance, fake), [], setup_runs._owner
+
+    def ask():
+        try:
+            said.append(instance_ops.queue_op(instance, "wipe", by="ada") if act == "wipe" else landing.queue_landing(instance, by="ada"))
+        except (instance_ops.OpRefused, landing.LandingRefused) as exc:
+            said.append(str(exc))
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=ask)
+
+    def between(*args):
+        thread.start()
+        thread.join(1)
+        return owner(*args)
+
+    monkeypatch.setattr(setup_runs, "_owner", between)
+    on = queue_executor(instance, by="s") if new else queue_resume(run, by="s")
+    thread.join(30)
+    assert said == [f"a {on.get_kind_display()} run is queued in this worktree (run {on.pk})"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("what", ["goes on", "new", "chat"])
+def test_a_worktree_that_changes_after_the_look_is_looked_at_again(project, instance, fake, monkeypatch, what):  # noqa: F811
+    """Wiped, or converted to an issue, between the run's first look at it and the lock."""
+    if what == "chat":
+        instance.kind, instance.branch, instance.issue_key = "playground", "playground/colours", ""
+        instance.save()
+        change, why = {"kind": "issue", "issue_key": "APP-9"}, "a chat"
+    else:
+        change, why = {"state": "wiped", "retired_at": timezone.now(), "retired_by": "ada"}, "wiped"
+        run = stopped(instance, fake)
+    runs, resolve = Run.objects.count(), setup_runs.profiles.resolve
+
+    def meanwhile(*args, **more):
+        Instance.objects.filter(pk=instance.pk).update(**change)
+        return resolve(*args, **more)
+
+    monkeypatch.setattr(setup_runs.profiles, "resolve", meanwhile)
+    with pytest.raises(RunRefused, match=why):
+        if what == "goes on":
+            queue_resume(run, by="s")
+        elif what == "new":
+            queue_executor(instance, by="s")
+        else:
+            setup_runs.queue_run(project, "playground", by="s", note="Hello.", instance=instance)
+    assert Run.objects.count() == runs
 
 
 # --- while the old process still ends ------------------------------------------------------------------------------------

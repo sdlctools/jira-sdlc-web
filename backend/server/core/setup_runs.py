@@ -144,7 +144,7 @@ from . import (agents, asks, context_limit, files, go_on, instance_guard, instan
 from .events import emit
 from .run_again import resume_note
 from .safe_git import safe_git
-from .models import Project, Run
+from .models import Instance, Project, Run
 from .resolutions import is_resolver, resolver_marker
 
 COMMANDS = {"survey": "/stack:survey", "stack": "/stack:build", "release": "/stack:release", "executor": "/jira-sdlc:jira-task-executor",
@@ -363,23 +363,8 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
     instance_guard.refuse(f"start {_what(kind)}", key=refused_key, path=f"/projects/{project.slug}")
     if not os.path.isdir(project.repo_path):
         raise RunRefused(f"the main checkout is missing: {project.repo_path}")
-    if in_worktree and instance is not None and instance.retired:  # kept read-only (JSW-26)
-        raise RunRefused(instance.retired_refusal)
-    if in_worktree and (instance is None or not os.path.isdir(instance.worktree_path)):
-        what = "playground chat turn" if kind == PLAYGROUND else f"{COMMANDS[kind].split(':')[-1]} run"
-        raise RunRefused(f"a {what} needs its worktree, and it is missing")
-    # A chat turn (its message, or its usage-limit resume) only in a playground: once Convert made the row an issue's
-    # (JSW-123), its rules would name a branch that is gone, in the issue's worktree (JSW-124).
-    if kind == PLAYGROUND:
-        from .playground_chat import not_a_playground
-
-        if reason := not_a_playground(instance):
-            raise RunRefused(reason)
-    if kind == "convert":  # a playground, made and live, with no op under way (a revision's too: JSW-123)
-        from .convert import refusal as convert_refusal
-
-        if reason := convert_refusal(instance):
-            raise RunRefused(reason)
+    if in_worktree and (reason := _no_place(kind, instance)):  # as its caller read it; again below, under its lock
+        raise RunRefused(reason)
     note = (note or "").strip()
     limit = REQUEST_MAX if kind == "assigner" else NOTE_MAX
     added = 0  # the line the app adds (queue_assigner) is no part of the request's text_max
@@ -407,7 +392,15 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
         if revises is None and (line := qa.report_line(instance)):
             note = f"{note}\n{line}".strip()
     with transaction.atomic():
-        Project.objects.select_for_update().filter(pk=project.pk).first()
+        # The project's lock, then the worktree's: a wipe, a landing and the merge screen are asked for under that one, so
+        # whichever comes second sees the other. ``no_key``: their rows may point at both meanwhile (JSW-177).
+        Project.objects.select_for_update(no_key=True).filter(pk=project.pk).first()
+        if in_worktree:
+            instance = Instance.objects.select_for_update(no_key=True, of=("self",)).select_related("project").get(pk=instance.pk)
+            if reason := _no_place(kind, instance):  # wiped, or converted, since its caller read it
+                raise RunRefused(reason)
+        if revises is not None:
+            revises = Run.objects.select_related("project", "instance", "agent_session").get(pk=revises.pk)
         liveness.expire(project.runs.all())
         live = project.runs.filter(liveness.BUSY)
         busy = (live.filter(kind__in=HOLDS_WORKTREE, checkout_path=instance.worktree_path) if in_worktree
@@ -466,6 +459,20 @@ def queue_run(project: Project, kind: str, *, by: str, note: str = "", revises: 
                                          **({"resume": True} if limit_resume else {}),
                                          **({"now": True} if resume_now else {})})
     return run
+
+
+def _no_place(kind: str, instance) -> str:
+    """Why no run of ``kind`` starts in ``instance``'s worktree now: the rule's lasting reasons (``go_on.no_place``), and, for a
+    Convert to issue, an op of the playground under way (JSW-123)."""
+    if instance is None:
+        return f"{_what(kind)} needs its worktree, and none is named"
+    if reason := go_on.no_place(kind, instance):
+        return reason
+    if kind != "convert":
+        return ""
+    from .convert import refusal
+
+    return refusal(instance)
 
 
 def carries_on(revises: Run | None) -> bool:
@@ -533,14 +540,8 @@ def queue_executor(instance, *, by: str, note: str = "", kind: str = "executor",
     if kind not in ISSUE_KINDS:
         raise RunRefused(f"kind must be one of {', '.join(ISSUE_KINDS)}")
     instance_guard.refuse(f"start {_what(kind)}", key=instance.issue_key)  # before the row's own refusals (JSW-126)
-    if instance.retired:
-        raise RunRefused(instance.retired_refusal)
-    if instance.kind == "job":  # JSW-101: only its job's runs work there
-        raise RunRefused("this is a job's environment: an issue's skill runs in an issue's worktree, not here")
-    if instance.kind == "playground":  # JSW-122: no issue yet (Convert to issue makes it one)
-        raise RunRefused("this is a playground: an issue's skill runs in an issue's worktree, not here")
-    if instance.state == "stale":
-        raise RunRefused("this instance's worktree is gone")
+    if reason := _no_place(kind, instance):
+        raise RunRefused(reason)
     # a note naming its plan (a story's round: a feature's plan, or its findings, JSW-92) is the QA run's note already
     if kind == "qa" and not any(line.startswith(("plan=", "findings=")) for line in (note or "").splitlines()):
         from .qa import note_for

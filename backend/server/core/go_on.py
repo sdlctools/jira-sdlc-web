@@ -150,22 +150,34 @@ def _how(found: Run | None, rows: list[Run]) -> str:
     return CHANGES if found.status == "done" and rows[-1].pk == found.pk else CONTINUE
 
 
-def _place(run: Run) -> str:
-    """Why nothing goes on where ``run`` worked."""
-    instance = run.instance
-    if instance is None:
-        return ""
-    if instance.retired:
-        return instance.retired_refusal
-    if run.kind == CHAT:
-        from .playground_chat import not_a_playground
+def no_place(kind: str, instance) -> str:
+    """Why no run of ``kind``, new or going on, works in ``instance``'s worktree any more, or ever did; "" when one may."""
+    from .setup_runs import ISSUE_KINDS
 
-        return not_a_playground(instance)
-    if run.kind == CONVERT and instance.kind != "playground":  # converted meanwhile
+    if instance.retired:  # wiped, or gone: kept read-only (JSW-26)
+        return instance.retired_refusal
+    if kind == CHAT and (reason := _not_a_playground(instance)):
+        return reason
+    if kind == CONVERT and instance.kind != "playground":  # converted meanwhile
         from .convert import refusal
 
         return refusal(instance)
-    return ""
+    if kind in ISSUE_KINDS:
+        if instance.kind == "job":  # JSW-101: only its job's runs work there
+            return "this is a job's environment: an issue's skill runs in an issue's worktree, not here"
+        if instance.kind == "playground":  # JSW-122: no issue yet (Convert to issue makes it one)
+            return "this is a playground: an issue's skill runs in an issue's worktree, not here"
+        if instance.state == "stale":
+            return "this instance's worktree is gone"
+    return "" if os.path.isdir(instance.worktree_path) else "its worktree is gone from the disk"
+
+
+def _not_a_playground(instance) -> str:
+    # A chat turn (its message, or its usage-limit resume) only in a playground: once Convert made the row an issue's
+    # (JSW-123), its rules would name a branch that is gone, in the issue's worktree (JSW-124).
+    from .playground_chat import not_a_playground
+
+    return not_a_playground(instance)
 
 
 def deleted(run: Run) -> bool:
@@ -191,7 +203,7 @@ def conversation(run: Run, rows: list[Run] | None = None) -> GoOn:
 
 
 def _refused(run: Run, rows: list[Run], found: Run | None) -> str:
-    if reason := _place(run):
+    if run.instance is not None and (reason := no_place(run.kind, run.instance)):
         return reason
     if (busy := next((one for one in reversed(rows) if liveness.is_busy(one)), None)) is not None:
         if busy.status == "cancelled":

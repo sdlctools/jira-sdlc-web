@@ -37,7 +37,7 @@ from . import grants, instance_guard
 from .context_limit import REACHED
 from .events import emit
 from .go_on import stands
-from .models import Instance, Resolution, Run
+from .models import Instance, Project, Resolution, Run
 
 log = logging.getLogger(__name__)
 
@@ -161,6 +161,8 @@ def start(instance: Instance, *, by: str = "", grant=None, for_issue: bool = Fal
     # finding 2); read before the lock: it is a subprocess (git fetches), never under a row lock.
     fresh = fresh_sensitive(instance) if grant is not None else None
     with transaction.atomic():
+        # The project's lock before the worktree's, as queue_run below takes the two (JSW-177).
+        Project.objects.select_for_update(no_key=True).filter(pk=instance.project_id).first()
         instance = Instance.objects.select_for_update().select_related("project").get(pk=instance.pk)
         if not _conflict(instance):  # the machine's state (JSW-92)
             raise ResolutionRefused("the issue isn't paused by a merge conflict (Refresh reads it again)")
