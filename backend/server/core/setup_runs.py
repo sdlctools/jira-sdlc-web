@@ -1826,6 +1826,8 @@ def payload(run: Run | None, line: list[Run] | None = None) -> dict | None:
         # A pending question or permission: the run waits for the human (slice 4b).
         "waiting": waiting,
         "revises": run.revises_id,
+        "continues": carries_on(run.revises),  # that one stopped short: this run carries on what it was asked (JSW-177)
+        "cancelled_by": run_again.cancelled_by(run),  # who stopped it ("" when nobody did)
         # JSW-177, how it goes on (``core.go_on``): {from, how: resume | continue | changes | start, refused}; null while it is
         # under way. The two after it are worked out from it: its conversation takes a message; it resumes after the limit.
         "go_on": way.payload() if way is not None else None,

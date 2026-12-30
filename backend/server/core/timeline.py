@@ -148,6 +148,7 @@ def _run_entry(run: Run, *, landing_reviews: set[int], landing_of: dict[int, int
         "marker": _first_line(run.marker), "error": _first_line(error), "interrupted": interrupted,
         "cancelled_by": run_again.cancelled_by(run)[:TEXT_MAX],
         "revises": run.revises_id, "limit_resume": run.limit_resume, "not_before": run.not_before,
+        "continues": run.revises is not None and run.revises.status != "done",  # it carries on one that stopped (JSW-177)
         "limit": run_activity.limit_payload(run),
         "created": run.created, "started": run.started, "finished": run.finished,
         "issue_key": run.issue_key, "pr_url": run.pr_url, "prs": run.prs or [],
@@ -207,7 +208,7 @@ def _station_run_entry(copy: StationRun) -> dict:
     detail = {
         "run": copy.origin_id, "kind": copy.kind, "role": role, "status": copy.status, "outcome": copy.outcome,
         "marker": "", "error": _first_line(copy.error), "interrupted": interrupted, "cancelled_by": "",
-        "revises": None, "limit_resume": False, "not_before": None, "limit": copy.limit,
+        "revises": None, "limit_resume": False, "not_before": None, "continues": False, "limit": copy.limit,
         "created": copy.created, "started": copy.started, "finished": copy.finished,
         "issue_key": copy.issue_key, "pr_url": copy.pr_url, "prs": copy.prs or [], "session_cost_usd": copy.cost_usd,
         "landing": None, "resolution": None, "activity": copy.activity or {}, "last_line_at": copy.last_line_at,

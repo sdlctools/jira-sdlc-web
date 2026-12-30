@@ -85,10 +85,11 @@ def request_brief(project: Project, key: str) -> dict | None:
 def _latest_brief(run: Run, *, asking: bool, levels: dict) -> dict:
     """The Active row's run: its kind, status and times, and (JSW-47) what its stream last showed, quiet minutes, a
     limit stop and a scheduled resume's not-before time; ``levels``, the context warnings', as the run's own JSON."""
-    from . import run_activity, run_watch
+    from . import run_activity, run_again, run_watch
 
     return {"id": run.pk, "kind": run.kind, "status": run.status, "created": run.created, "started": run.started,
             "outcome": run.outcome, "activity": run.activity or {}, "context_levels": levels,
+            "cancelled_by": run_again.cancelled_by(run),
             "last_line_at": run.last_line_at,
             "quiet_min": run_activity.quiet_min(run, waiting=asking) if run.status == "running" else None,
             "limit": run_activity.limit_payload(run), "not_before": run.not_before,
