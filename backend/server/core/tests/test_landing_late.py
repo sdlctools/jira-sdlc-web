@@ -168,6 +168,7 @@ def test_a_pause_says_when_it_goes_on_and_then_that_the_next_try_has_begun(one, 
     assert timedelta(seconds=14) < datetime.fromisoformat(seen[0]["next_at"]) - asked < timedelta(seconds=60)
     [step] = [s for s in landing.steps if s["step"] == "again"]
     assert step["detail"] == f"waited 15 s, {rest.replace(':', ' has begun:', 1)}" and step["next_at"] == seen[0]["next_at"]
+    assert step["begun"] is True and not any("begun" in s for s in seen)
 
 
 def test_an_answered_call_starts_the_pauses_anew(one, gh, settings, clock):  # noqa: F811

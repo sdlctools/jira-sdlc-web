@@ -713,16 +713,20 @@ describe("the Instances tab", () => {
       setUp(false, withRow({ last_review: approved, last_landing: landing({
         status: "running", finished: null,
         steps: [{
-          step: "again", ok: true, at: "2026-12-31T09:00:00Z", next_at: "2026-12-31T09:00:15Z",
-          detail: "asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged",
+          step: "again", ok: true, at: "2026-12-31T08:59:00Z", next_at: "2026-12-31T08:59:15Z", begun: true,
+          detail: "waited 15 s, try 2 of 6 has begun: Jira: no answer. So far: o/web#9 merged",
+        }, {
+          step: "again", ok: true, at: "2026-12-31T09:00:00Z", next_at: "2026-12-31T09:00:30Z",
+          detail: "asking again in 30 s, try 3 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged",
         }],
       }) }));
       renderApp("/projects/cta/instances");
       const steps = await screen.findByTestId("instance-CTA-1-merge-landing-steps");
       // By the reader's own clock, whatever its zone: the same instant as this machine writes it
-      const time = new Intl.DateTimeFormat("en", { timeStyle: "medium" }).format(new Date("2026-12-31T09:00:15Z"));
-      expect(steps).toHaveTextContent(`waiting for an answer: asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged (at ${time})`);
-      expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent(`So far: o/web#9 merged (at ${time})`);
+      const time = (at: string) => new Intl.DateTimeFormat("en", { timeStyle: "medium" }).format(new Date(at));
+      expect(steps).toHaveTextContent(`waiting for an answer: waited 15 s, try 2 of 6 has begun: Jira: no answer. So far: o/web#9 merged (that try began at ${time("2026-12-31T08:59:15Z")})`);
+      expect(steps).toHaveTextContent(`waiting for an answer: asking again in 30 s, try 3 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged (next try at ${time("2026-12-31T09:00:30Z")})`);
+      expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent(`So far: o/web#9 merged (next try at ${time("2026-12-31T09:00:30Z")})`);
     });
 
     it("shows a landing whose pull requests all merged as landed, with what failed after it", async () => {

@@ -204,11 +204,12 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
 
 export function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: string) => string; testId: string }) {
   const { t, i18n } = useTranslation();
-  // When a pause between two tries ends (JSW-179): the detail says how long it is, this says when, by the reader's clock.
+  // When a pause between two tries ends (JSW-179), by the reader's clock. It stands after the detail, whose last words may be
+  // "… merged": so it says that the time is the try's.
   const nextAt = (step: LandingStep | null) =>
     step?.next_at === undefined
       ? ""
-      : ` ${t("instances.landing.stepNextAt", { time: new Intl.DateTimeFormat(i18n.language, { timeStyle: "medium" }).format(new Date(step.next_at)) })}`;
+      : ` ${t(step.begun === true ? "instances.landing.stepBegunAt" : "instances.landing.stepNextAt", { time: new Intl.DateTimeFormat(i18n.language, { timeStyle: "medium" }).format(new Date(step.next_at)) })}`;
   const last = landing.steps.length > 0 ? landing.steps[landing.steps.length - 1] : null;
   const line =
     landing.status === "queued"

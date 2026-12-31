@@ -534,9 +534,9 @@ class _Progress:
         """What failed once every PR had merged: told, and never a failed landing."""
         self.add("notice", f"every PR has merged, no new merge is needed; what failed after it: {why}", ok=False)
 
-    def reword(self, detail: str) -> None:
-        """The last step in other words: what it waited for is over."""
-        self.steps[-1]["detail"] = detail[:500]
+    def begun(self, detail: str) -> None:
+        """The last step's pause is over, in other words: the try it waited for has begun (``begun``, at its ``next_at``)."""
+        self.steps[-1].update(detail=detail[:500], begun=True)
         self._save(self.steps[-1]["step"], True)
 
     def step(self, step: str, detail: str, ok: bool = True, **more) -> None:
@@ -738,7 +738,7 @@ class _Again:
                            next_at=(timezone.now() + timedelta(seconds=pause)).isoformat(),
                            **({"unanswered": late} if late else {}))
         _pause(self.beat, time.monotonic() + pause, "an answer")
-        self.progress.reword(f"waited {pause} s, {turn} has begun: {said}")
+        self.progress.begun(f"waited {pause} s, {turn} has begun: {said}")
         return True
 
     def told(self, why: str) -> str:

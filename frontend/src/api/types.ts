@@ -660,8 +660,9 @@ export type LandingStep = {
   ok: boolean;
   detail: string;
   at: string;
-  /** `again` only (JSW-179): when the pause it names ends and the next try begins, or began. */
+  /** `again` only (JSW-179): when the pause it names ends and the next try begins, or began (`begun`). */
   next_at?: string;
+  begun?: boolean;
 };
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */

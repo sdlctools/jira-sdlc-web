@@ -426,11 +426,17 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   lander's commit. **No answer from GitHub** (merge's exit 4: a read that wasn't complete, or no answer in time to a
   merge, a lock or a push; JSW-179) is no refusal: the same landing asks again after 15, 30, 60, 120 and 240 seconds
   (`JSW_LANDING_RETRY_S`), beating meanwhile, each time with a new entry and a step in the Landing tab that says why, when
-  and which try (`again`); a merge by policy asks its own read again the same way. An answered call starts the pauses anew.
-  After the last one it ends with the reason and "(asked 6 times)". Each call reads the approval, the checks and the
+  and which try (`again`), its time by the reader's clock (`next_at`) and, once the pause is over, that the try has begun
+  (`begun`); a merge by policy asks its own read again the same way. An answered call starts the pauses anew.
+  After the last one it ends with the reason and "(asked 6 times)". The plugin speaks of one call alone, and a read that failed
+  can't see what an earlier call merged: so each such step, and each ending, says what the landing knows of all its calls
+  (`_Progress.known`, `landing.outcome`): what merged, which merge was asked for and not answered, or that it merged nothing. Each call reads the approval, the checks and the
   setting anew and pins its merge to the head it read, so asking again merges nothing twice and nothing that moved. A
   merge whose answer didn't come (`unanswered=merge`) is looked up on GitHub after the next call and told as merged once
-  (`landing.late_merges`), counted from the call that asked for it (kept on the step, so a restart's `lost_end` has it);
+  (`landing.late_merges`), when it merged on the commit that was asked for, since the first call that asked for it (both kept
+  on the step, so a restart's `lost_end` has them). Merged on another commit it is somebody else's (`landing.whose`): said, with
+  the name GitHub has, never in the landing's `merged`, with no record of a policy's approval on it, and the landing goes on
+  as after any member merged by hand;
   a lander's commit whose push got no answer (`unanswered=land`) is known as the landing's own by its next policy check;
   and a lock an earlier call left is taken over at once, by the name the landing hands the plugin (`JSW_HOLDER`,
   `landing.holder`). Anything else merge refuses
