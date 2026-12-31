@@ -291,20 +291,22 @@ def test_a_pr_merged_before_the_call_that_asked_is_not_the_landings(one, gh):  #
 # --- somebody else's merge --------------------------------------------------------------------------------------------
 
 
-def test_a_merge_by_hand_on_another_commit_is_told_as_whose_it_is(one, gh, clock):  # noqa: F811
+@pytest.mark.parametrize("by", ["ada", "bot"])
+def test_a_merge_by_hand_on_another_commit_is_told_as_whose_it_is(one, gh, clock, by):  # noqa: F811
     """The landing asked for one commit and got no answer; meanwhile a person pushed another and merged it. It goes on with
-    the rest, as after any member merged by hand, and never counts that merge as its own."""
+    the rest, as after any member merged by hand, and never counts that merge as its own: by the app's own account neither (a
+    person who merges with it), since the commit alone tells."""
     _answers(gh, "DEM-1", (4, ASKED), (4, SLOW))
-    sleep = clock.sleep
+    sleep, said = clock.sleep, BY_HAND.replace("ada", by)
 
     def later(seconds):
         sleep(seconds)
-        _merged_by_hand(gh)
+        _merged_by_hand(gh, by=by)
     clock.sleep = later
     landing = _land(one)
     assert (landing.status, landing.error, landing.merged) == ("done", "", ["o/app#11"])
-    assert [s["detail"] for s in landing.steps if s["step"] == "merge" and "o/web#9" in s["detail"]] == [BY_HAND]
-    assert [s["detail"] for s in landing.steps if s["step"] == "again"][1].endswith(f". So far: {BY_HAND}")
+    assert [s["detail"] for s in landing.steps if s["step"] == "merge" and "o/web#9" in s["detail"]] == [said]
+    assert [s["detail"] for s in landing.steps if s["step"] == "again"][1].endswith(f". So far: {said}")
     assert {t["repo"] for t in landing.tips} == {"."}
 
 

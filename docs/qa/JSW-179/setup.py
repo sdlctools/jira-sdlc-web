@@ -1,4 +1,4 @@
-"""The scratch rows of docs/qa/JSW-179.md: six approved issues whose landings got no answer from GitHub, in a project of
+"""The scratch rows of docs/qa/JSW-179.md: eight approved issues whose landings got no answer from GitHub, in a project of
 their own on an instance. Every word on them is the app's own: each landing is run by core/landing.py's run_landing, on the
 answers the plugin prints (its contracts/repos-merge.txt), without its pauses. Nothing merges, and nothing asks GitHub or Jira
 (the instance runs repos.sh and gh.sh from this folder). Fed to ``manage.py shell`` with ``QA`` naming the scratch folder;
@@ -11,7 +11,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 
-from core import landed_stops
+from core import landed_stops, liveness
 from core import landing as landings
 from core.models import Instance, JiraIssue, Landing, MachineAnswer, Project, Run
 
@@ -32,7 +32,7 @@ def plugin_said(name, n):
 
 
 class Stop(BaseException):
-    """The landing of CHK-1 stays in its third pause: run_landing ends no row on it."""
+    """The landing of CHK-1 stays in its third pause, and CHK-8's worker is gone in its first: run_landing ends no row on it."""
 
 
 def merged(n):  # the call that lands what is left
@@ -47,6 +47,8 @@ ISSUES = {  # what each call of repos.sh merge answers, in order: (exit, a case 
     4: ("A merge asked for, and GitHub never answers", [(4, "merge-unanswered"), *SILENT]),
     5: ("Somebody else merged another commit meanwhile", [(4, "merge-unanswered"), *SILENT]),
     6: ("GitHub never answers at all", SILENT),
+    7: ("A person merged the whole set while it waited", [(4, "merge-unread"), (0, "key=CHK-7\nlanded=-\nstate=merged\n")]),
+    8: ("The app restarted while it waited, and a person merged one", SILENT),
 }
 project, _ = Project.objects.get_or_create(slug="qa-checks", defaults={"name": "QA checks", "repo_path": f"{Q}/repo", "jira_key": "CHK"})
 for rows in (Landing, Run, MachineAnswer):
@@ -64,7 +66,7 @@ def run(argv, *args, **kwargs):  # repos.sh merge answers from the list above; e
 
 def pause(beat, until, waiting_for):
     pauses.append(waiting_for)
-    if landing.issue_key == "CHK-1" and len(pauses) == 3:
+    if (landing.issue_key, len(pauses)) in (("CHK-1", 3), ("CHK-8", 1)):
         raise Stop
 
 
@@ -88,6 +90,9 @@ for n, (title, calls) in ISSUES.items():
         landings.run_landing(landing.pk)
     except Stop:  # nobody beats for this row, and a quiet one is found lost after 45 s: its beat is a day ahead
         Landing.objects.filter(pk=landing.pk).update(heartbeat_at=timezone.now() + timedelta(days=1))
+    if n == 8:  # its worker is gone: found lost as the app's own sweep finds it
+        Landing.objects.filter(pk=landing.pk).update(heartbeat_at=NOW - timedelta(minutes=5))
+        liveness.expire(Landing.objects.filter(pk=landing.pk))
     landing.refresh_from_db()
     print(f"\n{key} {landing.status}: {title}\n  error: {landing.error or '-'}")
     for step in landing.steps:

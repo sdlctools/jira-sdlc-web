@@ -433,10 +433,20 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   (`_Progress.known`, `landing.outcome`): what merged, which merge was asked for and not answered, or that it merged nothing. Each call reads the approval, the checks and the
   setting anew and pins its merge to the head it read, so asking again merges nothing twice and nothing that moved. A
   merge whose answer didn't come (`unanswered=merge`) is looked up on GitHub after the next call and told as merged once
-  (`landing.late_merges`), when it merged on the commit that was asked for, since the first call that asked for it (both kept
-  on the step, so a restart's `lost_end` has them). Merged on another commit it is somebody else's (`landing.whose`): said, with
-  the name GitHub has, never in the landing's `merged`, with no record of a policy's approval on it, and the landing goes on
-  as after any member merged by hand;
+  (`landing.late_merges`), or as one that can't go through any more, once the head has moved from the commit asked for.
+  **Whose a merge is** (JSW-179) is GitHub's own record's to say (`landing.merged_pr`: the commit that merged, who merged it, and
+  this app's own account), never the end of a call: `gh pr merge` ends well on a pull request that has merged already, on any
+  commit. So the plugin reads that record after every merge call, and says `merged=` only for the commit it asked for merged by
+  its own account, else `other=`, whose it was. The app counts as its own what `merged=` names; an unanswered merge that GitHub
+  shows on a commit asked for, since it asked, by this account (`landing.whose`; the commits are kept on the step); and, only
+  when a merge call never said how it ended (killed, or its worker lost), what this account has merged since that call began.
+  Every step says up to which call it has heard them out (`call`), so after a restart `lost_end` knows whether a call was still
+  running: in a pause none was, and a merge by hand is somebody else's. Somebody else's merge is said with GitHub's name for who
+  it was, is never in the landing's `merged`, gets no record of a policy's approval (a record names the approved commit of its
+  own pull request alone), and the landing goes on as after any member merged by hand. A landing is `done` only when the set has
+  merged and some of it is its own: a set that others merged whole ends it `failed`, "this landing merged nothing: the set has
+  merged without it", with who merged what. Where the app's account is also a person's own, only the commit and the time tell
+  their merges apart;
   a lander's commit whose push got no answer (`unanswered=land`) is known as the landing's own by its next policy check;
   and a lock an earlier call left is taken over at once, by the name the landing hands the plugin (`JSW_HOLDER`,
   `landing.holder`). Anything else merge refuses

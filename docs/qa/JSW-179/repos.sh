@@ -8,6 +8,8 @@ case "$KEY" in
   CHK-4|CHK-6) ;;
   CHK-2) state="merged - -"; member=MERGED; root=MERGED; why="every pull request has merged" ;;
   CHK-1|CHK-3) state="merging merge user"; member=MERGED; why="app#1$N merged, their pointers on parent#$N: merge it last" ;;
+  CHK-7) state="merged - -"; member=MERGED; root=MERGED; why="every pull request has merged" ;;
+  CHK-8) state="landing land script"; member=MERGED; why="app#18 merged: its pointer isn't on parent#8 yet" ;;
   CHK-5) state="landing land script"; member=MERGED; head=ffffffffffff; why="app#15 merged: its pointer isn't on parent#5 yet" ;;
   *) echo "error=no such issue in the QA project"; exit 1 ;;
 esac
