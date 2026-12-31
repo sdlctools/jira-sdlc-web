@@ -128,6 +128,8 @@ STATUSCHECK = {"credentials-project": "project", "credentials-profile": "profile
                "credentials-team-file": "error"}
 # statuscheck's CI gate rows (JSW-89): each case's two rows and their statuses, never a FAIL
 STATUSCHECK_CI = {"ci-required": ("OK", "INFO"), "ci-required-missing": ("WARN", "WARN")}
+# JSW-178: the workspace's checks judged after the land (JST_CI_AFTER_LAND), each name that changes nothing said, never FAIL
+STATUSCHECK_AFTER_LAND = {"ci-after-land-none": "INFO", "ci-after-land": "OK", "ci-after-land-ignored": "WARN"}
 # JSW-90: story QA's settings row (JST_QA, JST_STORY_QA_ON_REFRESH, JST_STORY_QA_ROUNDS), INFO or WARN, never FAIL
 STATUSCHECK_QA = {"qa-defaults": "INFO", "qa-set": "INFO", "qa-invalid": "WARN"}
 # The user's commands' ask rule row (JSW-91): user_ask, OK or WARN, never FAIL.
@@ -144,11 +146,15 @@ STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
 GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "review-status", "api-error"}
+# What a head's checks read (JSW-178): the one way, read here as the plugin's machine reads it; `want` and `reads` are the
+# case's own words.
+GH_CI = {"ci-count-one", "ci-count-two", "ci-count-none", "ci-plain-red", "ci-plain-newer-attempt", "ci-untold",
+         "ci-unstarted", "ci-one-unstarted", "ci-filtered-enough", "ci-plain-fails"}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
-MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
+MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-ci-untold": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
          "merge-after-failed": 0, "merge-partly-unknown": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
@@ -170,6 +176,7 @@ NEXT = {
     "unknown": ("single", "unknown", "retry", "-", 4),
     "story-collecting": ("story", "collecting", "-", "-", 0),
     "story-approved": ("story", "approved", "merge", "user", 0),
+    "single-after-land": ("single", "approved", "merge", "user", 0),
     "not-an-issue": ("error", 1),
 }
 # repos.sh story — the story's state, then each feature's (key, kind, state), in the order it prints them.
@@ -231,8 +238,8 @@ EXPECTED = {
     "repos-remove-check": set(REMOVE), "repos-resolutions": RESOLUTIONS,
     "repos-next": set(NEXT), "repos-story": set(STORY),
     "jira-links": set(LINKS),
-    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
-    "gh": GH,
+    "stack-resources": set(STACK_RESOURCES), "jira": set(JIRA), "statuscheck": set(STATUSCHECK) | set(STATUSCHECK_CI) | set(STATUSCHECK_AFTER_LAND) | set(STATUSCHECK_QA) | set(STATUSCHECK_ASK) | set(STATUSCHECK_WORKTREES) | set(STATUSCHECK_BRANCHES),
+    "gh": GH | GH_CI,
     "gh-merge": set(GH_MERGE), "credential-profile": {"written"}, "env-template": {"set", "commented"},
     "jsw-api": {"handshake", "mine", "landing", "entry-confirm", "playground", "playground-agent", "backlog", "backlog-tags", "run-show", "run-cancel", "run-resume", "relink",
                 "machine", "login-request", "lead-threads"},
@@ -357,6 +364,11 @@ def test_repos_next(name):
             "head": "0123456789ab", "review": "success", "ci": "-"}
     if name == "unknown":
         assert got["repos"][1]["state"] == "error" and got["repos"][1]["pr"] is None
+    if name == "single-after-land":  # JSW-178: the workspace's check that only the merge can turn green, by name
+        assert [(r["repo"], r["ci"]) for r in got["repos"]] == [(".", "after-land"), ("app", "green")]
+        assert got["checks"] == [{"slug": "acme/parent", "pr": 4, "why": "after-land", "workflows": ["contracts.yml"]}]
+    else:
+        assert got["checks"] == []
 
 
 @pytest.mark.parametrize("name", STORY)
@@ -598,6 +610,15 @@ def test_statuscheck_ci_rows(name):
     assert not any(r["remedy"] for r in report["rows"])
 
 
+@pytest.mark.parametrize("name", STATUSCHECK_AFTER_LAND)
+def test_statuscheck_ci_after_land_row(name):
+    """The Setup tab reads the after-land row (JSW-178) as any row: ``ci_after_land``, no remedy."""
+    report = statuscheck.parse_output(cases("statuscheck")[name].stdout)
+    assert [r["name"] for r in report["rows"]] == ["ci_after_land"]
+    assert report["rows"][0]["status"] == STATUSCHECK_AFTER_LAND[name] and not report["rows"][0]["remedy"]
+    assert statuscheck._section_of("ci_after_land") == statuscheck._section_of("ci_required")
+
+
 @pytest.mark.parametrize("name", STATUSCHECK_QA)
 def test_statuscheck_story_qa_row(name):
     """The Setup tab reads story QA's settings row (JSW-90) as any row: ``story_qa``, INFO or WARN, never a remedy."""
@@ -688,6 +709,49 @@ def test_gh_ci_rows(monkeypatch):
     assert checks["total"] == 2 and checks["counts"]["pending"] == 1 and checks["error"] == ""
 
 
+@pytest.mark.parametrize("name", sorted(GH_CI))
+def test_gh_ci_reading(monkeypatch, name):
+    """What a head's checks read (JSW-178, contracts/gh.txt): the filtered list, then the plain one when it leaves
+    something open, both as one; the same cases the plugin's machine reads (check-contracts.sh)."""
+    case = cases("gh")[name]
+    want, lines, asked = case.attrs["want"].split(","), case.stdout.splitlines(), []
+
+    def gh(project, *args, **kwargs):
+        path = {f"repos/acme/app/actions/runs?head_sha={SHA}&per_page=100": "filtered",
+                "repos/acme/app/actions/runs?per_page=100": "plain"}.get(args[1])
+        if path is None:  # a run's jobs: none listed, so the run is a row of its own
+            return 0, '{"jobs": []}', ""
+        asked.append(path)
+        if path == "filtered":
+            return 0, lines[0], ""
+        return (0, lines[1], "") if len(lines) > 1 else (case.code, "", case.stderr)
+    monkeypatch.setattr(landing, "gh", gh)
+    runs, missing, why = landing.head_runs(None, "acme/app", SHA, want)
+    checks = landing._checks(None, "acme/app", SHA, want)
+    reads = ("unknown" if checks["error"] else "red" if checks["failing"] else
+             "pending" if checks["counts"]["pending"] else "green")
+    assert reads == case.attrs["reads"], checks
+    assert (runs is None) == (reads == "unknown") == bool(why)
+    for kind in ("unstarted", "untold"):
+        assert missing.get(kind, []) == [w for w in case.attrs.get(kind, "").split(",") if w]
+    second = ["plain"] if len(lines) > 1 or case.stderr else []
+    assert asked == ["filtered", *second] * 2  # read twice here: each time each list once, the plain one only when asked for
+
+
+def test_a_full_page_with_a_higher_count_is_more_than_one_page(monkeypatch):
+    """Only a full first page is "more than one page" (JSW-178): unknown, and the plain list isn't asked."""
+    run = {"name": "CI", "path": ".github/workflows/ci.yml", "event": "push", "head_sha": SHA, "status": "completed",
+           "conclusion": "success"}
+    asked = []
+
+    def gh(project, *args, **kwargs):
+        asked.append(args[1])
+        return 0, json.dumps({"total_count": 101, "workflow_runs": [{**run, "id": i, "run_number": i} for i in range(100)]}), ""
+    monkeypatch.setattr(landing, "gh", gh)
+    assert landing._checks(None, "acme/app", SHA, ["ci.yml"])["error"] == "CI: actions runs: 101 runs, more than one page"
+    assert len(asked) == 1
+
+
 def test_gh_review_status(monkeypatch):
     """A head's jsw/review as the app reads it (JSW-87): the viewer and the newest status, its state as GitHub's."""
     monkeypatch.setattr(landing, "gh", _gh_from("review-status"))
@@ -768,6 +832,7 @@ def test_repos_merge(name):
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert found["landed"] == "89abcdef0123" and found["error"]
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 4, "head": "89abcdef0123"}
+        assert found["unstarted"] == {"slug": "acme/parent", "number": 4, "workflows": ["ci.yml"]}  # JSW-178
         return
     if name == "merge-after-failed":  # item 1018: the set merged, what failed after it is no refusal
         assert found["state"] == "merged" and not found.get("error") and len(found["merged"]) == 1
@@ -780,7 +845,10 @@ def test_repos_merge(name):
     assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":
         assert found["ci"] == {"state": "pending", "slug": "acme/parent", "number": 33, "head": "456789abcdef"}
-        assert found["entry"] == {"id": 10, "started": "policy"}
+        assert found["entry"] == {"id": 10, "started": "policy"} and found["unstarted"] is None  # it runs
+    elif name == "merge-ci-untold":  # JSW-178: waited for as a running check is, never taken for one that didn't start
+        assert found["ci"] == {"state": "pending", "slug": "acme/app", "number": 11, "head": "0123456789ab"}
+        assert found["unstarted"] is None and "can't tell yet" in found["error"]
     else:
         assert found["ci"] is None
     if name == "merge-held":

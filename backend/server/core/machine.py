@@ -71,7 +71,9 @@ def parse_next(out: str) -> dict:
     The key=value fields (``key``, ``kind``, ``story``, ``branch``, ``base``, ``state``, ``action``, ``who``,
     ``code``, ``from``, ``refresh``, ``behind``, ``notice``, ``reason``) as given, ``-`` included, except
     ``blocked_by``, a list; then ``repos``: one dict per repo row (``repo slug pr state base head review ci``). ``pr``
-    is an int, or None for ``-``. ``error`` is set instead when it refused (exit 1): no such issue, or a sub-task
+    is an int, or None for ``-``. ``checks``: what the ci column can't say of an open PR's checks (JSW-178), ``{slug, pr,
+    why, workflows}`` each: ``after-land`` (judged after the land), ``unstarted`` (no run on the head yet) or ``untold``
+    (GitHub can't tell yet). ``error`` is set instead when it refused (exit 1): no such issue, or a sub-task
     whose parent isn't a Story. A line this can't read is left out rather than guessed at.
     """
     fields, rows = _split(out, REPO_COLUMNS)
@@ -80,7 +82,20 @@ def parse_next(out: str) -> dict:
                                           "from", "refresh", "behind", "notice", "reason", "error")}
     result["blocked_by"] = _list(one.get("blocked_by", ""))
     result["repos"] = [{**r, "pr": int(r["pr"]) if r["pr"].isdigit() else None} for r in rows]
+    result["checks"] = []
+    for line in fields.get("checks", []):
+        ref, why, *workflows = line.split(" ") if " " in line else (line, "")
+        slug, _, n = ref.rpartition("#")
+        if slug and n.isdigit() and why and workflows:
+            result["checks"].append({"slug": slug, "pr": int(n), "why": why, "workflows": workflows})
     return result
+
+
+def checks_named(answer: dict, row: dict, why: str) -> list[str]:
+    """The workflows ``answer`` (:func:`parse_next`'s) names for ``row``'s PR under ``why`` (``after-land``,
+    ``unstarted``, ``untold``)."""
+    return [w for c in answer.get("checks") or [] if (c["slug"], c["pr"], c["why"]) == (row["slug"], row["pr"], why)
+            for w in c["workflows"]]
 
 
 def parse_story(out: str) -> dict:

@@ -418,7 +418,12 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   the landing PR last, under the landing lock (a story's QA hold refuses it, naming the story: item 250), and runs
   `advance` once the set has merged (ready for Done, a hold released and the next features cut at once). The app keeps
   only the queue, the grants and the **CI wait**: while merge stops with `ci=pending` (a field, never the error's words)
-  the landing runs it again every `JSW_LANDING_CI_POLL_S`, up to `JSW_LANDING_CI_WAIT_S`. Anything else merge refuses
+  the landing runs it again every `JSW_LANDING_CI_POLL_S`, up to `JSW_LANDING_CI_WAIT_S`. A required check that has no
+  run at all on the head (merge's `unstarted=`) for `JSW_LANDING_CI_START_S` (five minutes) is told in the Landing tab
+  once, with what to do, and is the landing's reason when it still hasn't started at the end (JSW-178). Which of the
+  workspace's checks only the merge can turn green is the project's to declare (`JST_CI_AFTER_LAND`, the plugin's
+  `project-config.md`): the members merge past them, and the workspace's PR merges last, once they are green on the
+  lander's commit. Anything else merge refuses
   (no approval on a head, a push since, a conflict) fails the landing with merge's reason: "not merged: …" while nothing
   merged, "partly merged: …" with which PRs merged and which are still open after some did. Once every PR of the set has
   merged it is `done`, whatever fails after it (told as a failed step: no new merge is needed). A landing whose worker was
@@ -429,8 +434,10 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   contract is `repos-merge`. The queue refuses only what is the app's (`landing.refusal`): the worktree gone or busy (a
   run, a wipe), a landing of it live, or merged since the worktree's latest run. Before a merge the row shows the
   machine's answer read now (`repos.sh next`), and per open PR its CI (its head commit's GitHub Actions runs and their
-  jobs, `gh.sh api …/actions/runs?head_sha=`: a fine-grained PAT can't read check runs, JSW-28; runs kept per workflow
-  and event, newest by run number then attempt, item 162), whether it changes `.jst/`, `stack`, `stack.d/` or
+  jobs, `gh.sh api …/actions/runs?head_sha=`, and the repo's newest runs when that list leaves something open:
+  `landing.head_runs`, the one way the plugin's machine reads them too, `contracts/gh.txt`, JSW-178; a fine-grained PAT
+  can't read check runs, JSW-28; runs kept per workflow and event, newest by run number then attempt, item 162), which of
+  its checks are judged once the members have merged, whether it changes `.jst/`, `stack`, `stack.d/` or
   `.github/workflows/`, and its size: information only. Once landed, each merged PR's base tip is recorded; another
   worktree whose branch doesn't contain the latest tip shows **behind**, with a refresh by an executor run. A queued
   landing can be cancelled; one that has started runs to its end. "Merged" is the machine's word: a `merged` read
@@ -464,7 +471,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   production branch it is always the human: not a setting. The app checks, and refuses naming the first that fails:
   the setting, the landing's own conditions (`landing.refusal`), the machine read now (`repos.sh next`: a state that
   merges, else its reason), each open PR's base (the base branch or the issue's parent branch, never production), and
-  with `approved-green` each open PR's CI as the machine reads its declared gate (`ci` green). Then it queues the Merge
+  with `approved-green` each open PR's CI as the machine reads its declared gate (`ci` green; the workspace's own PR
+  may read `after-land` while a member's is open, and the record names the check judged later, JSW-178). Then it queues the Merge
   button's landing, with what was checked as `Landing.policy`: the `landing.queued` event and a comment on each PR it
   merges say who and what ("merged by manager-2 for admin under agents when approved and green: APPROVED at `cd09f85`,
   CI green on 1 PR"). When it runs, the setting is read again and the bases from a fresh machine read, and the app's

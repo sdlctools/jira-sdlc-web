@@ -690,7 +690,9 @@ export type MergeCheckPr = {
   number: number;
   url: string;
   base: string;
-  checks: { error: string; counts: Record<CheckBucket, number> | null; failing: { name: string; workflow: string; link: string }[]; total: number | null };
+  checks: { error: string; counts: Record<CheckBucket, number> | null; failing: { name: string; workflow: string; link: string; after_land?: boolean }[]; total: number | null };
+  /** The workspace's own checks that only the merge can turn green (JSW-178): judged on the lander's commit, before this PR merges, last. */
+  after_land?: string[];
   /** Set when GitHub couldn't be read for the PR's files and size. */
   error: string;
   additions?: number | null;

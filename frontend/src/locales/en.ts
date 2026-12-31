@@ -2122,6 +2122,8 @@ const en = {
       files_one: "{{n}} file",
       files_other: "{{n}} files",
       redChecks: "Failing checks",
+      afterLand: "Judged once the members have merged",
+      afterLandWhy: "It tests the member commits this pull request records, so it runs again after they merge. This pull request merges last, only once it is green.",
       sensitive: "Changes sensitive paths",
       filesPartial: "GitHub listed {{listed}} of its {{total}} files: a sensitive path could be among the others.",
       conflicting: "GitHub says it conflicts with its base: the merge will fail until the branch is brought current.",

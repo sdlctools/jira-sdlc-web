@@ -21,7 +21,8 @@ PR pinned to its head), runs the lander with members and merges the landing PR l
 QA hold refuses it, naming the story: item 250), and runs advance once the set has merged (ready for Done at once).
 What is the app's: the queue (one landing at a time per project), the grants (``core.merge_policy``) and the CI wait:
 while merge stops on ``ci=pending`` (a field, never its words), it runs again every ``JSW_LANDING_CI_POLL_S`` up to
-``JSW_LANDING_CI_WAIT_S``. Anything else it refuses fails the landing with merge's reason (``error``); ``steps``
+``JSW_LANDING_CI_WAIT_S``. A required check that has no run at all on the head (``unstarted=``, JSW-178) for
+``JSW_LANDING_CI_START_S`` is told once, with what to do, and is the reason when it still hasn't started at the end. Anything else it refuses fails the landing with merge's reason (``error``); ``steps``
 records what it did.
 
 **How it ends** (item 1018: "not merged: … nothing done" was once told of two merged PRs; ``stopped``):
@@ -49,8 +50,8 @@ sync, the conflict check, the merge check and a landing) starts reading ``merged
 it (JSW-93: ``repos.sh gate``, which told it before, is deleted).
 
 **Before merging** (``merge_check``, read on request when the row asks): the machine's answer, read now (``repos.sh
-next``), then each open PR's CI (its head commit's GitHub Actions runs, then their jobs: ``gh.sh api
-repos/<slug>/actions/runs?head_sha=…``, JSW-28), whether it changes a sensitive path (``SENSITIVE``), and its size,
+next``), then each open PR's CI (its head commit's GitHub Actions runs, then their jobs: ``head_runs``, JSW-28,
+JSW-178), which of the workspace's checks are judged after the members merge, whether it changes a sensitive path (``SENSITIVE``), and its size,
 information only: shown, never enforced here.
 
 **Behind its base** (``behind``): another worktree of the project whose branch (its root, or a member
@@ -184,7 +185,8 @@ def merged_outside(instance_id: int, reason: str) -> bool:
 def parse_merge(out: str) -> dict:
     """``repos.sh merge``'s answer (JSW-92): ``key`` (``story`` for a Land), ``entry`` ``{id, started}``, ``refreshed``,
     ``qa``, ``after`` (what failed once the set had merged: it needs no new merge), ``merged`` ``[{repo, slug, number, commit}]`` (the PRs this call merged), ``ci`` ``{state, slug, number,
-    head}`` or None (the CI gate that stopped it: ``pending`` is waited for, ``red`` stops), ``landed`` ("" for ``-``),
+    head}`` or None (the CI gate that stopped it: ``pending`` is waited for, ``red`` stops), ``unstarted`` ``{slug, number,
+    workflows}`` or None (the required workflows with no run on that head at all, JSW-178), ``landed`` ("" for ``-``),
     ``did`` and ``notices`` ``[{key, notice}]`` (advance's, run once the set merged), ``state``, ``reason``, ``error``.
     The error's words are shown, never read.
 
@@ -192,7 +194,7 @@ def parse_merge(out: str) -> dict:
     ``skills/_shared/contracts/repos-merge.txt`` (``core/tests/test_contracts.py``); its refusals by the entry,
     ``user-entry.txt``.
     """
-    found: dict = {"merged": [], "did": [], "notices": [], "ci": None, "entry": None}
+    found: dict = {"merged": [], "did": [], "notices": [], "ci": None, "unstarted": None, "entry": None}
 
     def pr(text: str) -> tuple[str, int | None]:
         slug, _, n = text.rpartition("#")
@@ -212,6 +214,10 @@ def parse_merge(out: str) -> dict:
             ref, _, head = rest.partition(" ")
             slug, number = pr(ref)
             found["ci"] = {"state": state, "slug": slug, "number": number, "head": head}
+        elif key == "unstarted" and found["unstarted"] is None:
+            ref, _, names = value.partition(" ")
+            slug, number = pr(ref)
+            found["unstarted"] = {"slug": slug, "number": number, "workflows": names.split()}
         elif key == "entry" and found["entry"] is None:  # contracts/user-entry.txt: the entry's line, first
             ident, _, started = value.partition(" ")
             found["entry"] = {"id": int(ident) if ident.isdigit() else None, "started": started}
@@ -590,12 +596,43 @@ def policy_check(landing: Landing, progress: _Progress, landed: list[str] = (), 
     checked.update(str(r["head"])[:12] for r in rows if r["head"])
 
 
+def _not_started(answer: dict, said: str) -> str:
+    """A required check with no run at all on the head (``parse_merge``'s ``unstarted``), and the way on."""
+    never = answer["unstarted"]
+    return (f"{never['slug']}#{never['number']}: {', '.join(never['workflows'])} {said}: close the pull request on GitHub "
+            "and open it again (this starts the check, and the approval stays on the commit), then Merge again")
+
+
+class _Unstarted:
+    """The required checks a landing's calls find with no run at all, by PR and head: how long on the same head, and
+    whether it was said. On 25 December GitHub started a check only once its PR was closed and opened again (JSW-178)."""
+
+    def __init__(self):
+        self.since: dict[tuple, float] = {}
+        self.told: set[tuple] = set()
+
+    def seen(self, answer: dict) -> str:
+        """What to say after this call: once per head, when its checks haven't started for ``JSW_LANDING_CI_START_S``."""
+        ci = answer["ci"]
+        head = (ci["slug"], ci["number"], ci["head"])
+        if not answer["unstarted"]:
+            self.since.pop(head, None)
+            return ""
+        lasted = time.monotonic() - self.since.setdefault(head, time.monotonic())
+        if head in self.told or lasted < settings.JSW_LANDING_CI_START_S:
+            return ""
+        self.told.add(head)
+        return _not_started(answer, f"not started on {ci['head']} after {int(lasted // 60)} min") \
+            + " if this landing has stopped meanwhile"
+
+
 def land(landing: Landing, progress: _Progress, beat) -> dict:
     """The landing (JSW-92): ``repos.sh merge`` with a new entry per call (``merge_entry``), the same merge, lander and order
     as the user's ``user.sh merge``: it confirms the landing with the app, reads the issue in full, and merges what an
     approval covers or refuses with its reason. What is the app's: the queue (one landing at a time per project), the
     grants (``merge_policy``), and the CI wait: while merge stops on ``ci=pending`` (the field, never its words) it is
-    run again every ``JSW_LANDING_CI_POLL_S``, up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile. Its answer, once
+    run again every ``JSW_LANDING_CI_POLL_S``, up to ``JSW_LANDING_CI_WAIT_S``, beating meanwhile (``_Unstarted`` watches a
+    check that never starts). Nothing read is kept past this call: a landing asked again reads all of it anew. Its answer, once
     merged, its ``merged`` every call's (``progress.rows``)."""
     instance = Instance.objects.filter(pk=landing.instance_id).select_related("project").first()
     if instance is None:
@@ -609,6 +646,7 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
     deadline, waiting, story = time.monotonic() + wait_s, False, is_land(landing)
     landed: list[str] = []  # the lander's commits this landing's calls made
     checked: set[str] = set()  # the heads a policy check passed (12 hex): what a lander's commit may stand on
+    never = _Unstarted()
     while True:
         if landing.policy:  # before every call: what waited (in the queue, on CI) is checked again
             policy_check(landing, progress, landed, checked)
@@ -640,6 +678,8 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
                 progress.step("ci", f"{ci['slug']}#{ci['number']}: waiting on its CI on {ci['head']}, up to "
                                     f"{max(1, wait_s // 60)} min")
                 waiting = True
+            if said := never.seen(answer):
+                progress.step("ci", said)
             until = min(time.monotonic() + poll_s, deadline)
             while (left := until - time.monotonic()) > 0:  # beats meanwhile: liveness loses a row quiet for 45 s
                 if not beat():
@@ -649,7 +689,9 @@ def land(landing: Landing, progress: _Progress, beat) -> dict:
         progress.unsure = code != 1
         why = answer.get("error") or (f"repos.sh merge timed out after {MERGE_TIMEOUT_S // 60} min" if code is None
                                       else _said(code, out, err))
-        if ci is not None and ci["state"] == "pending":
+        if ci is not None and ci["state"] == "pending" and answer["unstarted"]:
+            why = _not_started(answer, f"still not started on {ci['head']} after {max(1, wait_s // 60)} min")
+        elif ci is not None and ci["state"] == "pending":
             why = f"{ci['slug']}#{ci['number']}: no finished CI on {ci['head']} after {max(1, wait_s // 60)} min ({why})"
         progress.step("merge", why, ok=False)
         raise NotMerged(f"{why}")
@@ -904,32 +946,93 @@ def _bucket(status: str, conclusion: str) -> str:
     return CONCLUSION_BUCKET.get(conclusion, "pending")
 
 
-def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
-    """The PR head's CI from the Actions API (JSW-28): per workflow its latest run, then that run's jobs, each a
+def _order(run: dict) -> tuple:
+    return run.get("run_number") or 0, run.get("run_attempt") or 0, run["id"]
+
+
+def _named(run: dict, workflow: str) -> bool:
+    """``workflow`` names it: its file name, or its name."""
+    return workflow in (run.get("name"), str(run.get("path") or "").rsplit("/", 1)[-1])
+
+
+def head_runs(project, slug: str, sha: str, want=()) -> tuple[list[dict] | None, dict[str, list[str]], str]:
+    """What a head's checks read (JSW-178), one way, the plugin's machine's too (``mc_ci``): the newest run of each
+    workflow and event on ``sha``, and what is still open, ``{"unstarted": […], "untold": […]}``; ``(None, {}, why)`` when
+    it can't be read.
+
+    GitHub's list filtered by the commit can answer a count and no run for many minutes (25 December), so what it leaves
+    open (a count above its runs, no run at all, a workflow of ``want`` without one) is looked up once in the repo's
+    newest 100 runs, by exactly this commit. A workflow of ``want`` with no run in either list hasn't started; while the
+    count is still above the runs of both, GitHub can't tell yet: any workflow of ``want`` may have one more run (with
+    ``want`` empty, ``untold`` says how many runs). A full page whose count is higher is unknown.
+
+    The plugin's contract: ``contract: gh`` in gh.sh and machine/collect.sh, the ``ci-*`` cases in
+    ``skills/_shared/contracts/gh.txt`` (``core/tests/test_contracts.py``).
+    """
+    def listed(path: str) -> tuple[list[dict] | None, int, str]:
+        data, why = _api_json(project, f"repos/{slug}/actions/runs?{path}per_page=100")
+        if data is not None and not isinstance(data.get("workflow_runs"), list):
+            data, why = None, "no list of runs"
+        if data is None:
+            return None, 0, f"actions runs: {why}"
+        runs = [r for r in data["workflow_runs"] if isinstance(r, dict) and isinstance(r.get("id"), int)]
+        count = data.get("total_count")
+        return runs, count if isinstance(count, int) else 0, ""
+
+    runs, count, why = listed(f"head_sha={sha}&")
+    if runs is None:
+        return None, {}, why
+    if count > len(runs) >= 100:
+        return None, {}, f"actions runs: {count} runs, more than one page"
+    found = [r for r in runs if (r.get("head_sha") or sha) == sha]
+    if not runs or count > len(runs) or any(not any(_named(r, w) for r in runs) for w in want):
+        newest, _, why = listed("")
+        if newest is None:
+            return None, {}, why
+        found += [r for r in newest if r.get("head_sha") == sha]
+    once: dict[int, dict] = {}  # a run in both lists counts once: its newest attempt, updated last, completed
+    for run in found:
+        def state(r: dict) -> tuple:
+            return r.get("run_attempt") or 0, str(r.get("updated_at") or ""), r.get("status") == "completed"
+        if run["id"] not in once or state(run) > state(once[run["id"]]):
+            once[run["id"]] = run
+    latest: dict = {}
+    for run in once.values():
+        # Per workflow and event (item 162, as the plugin's mc_ci reads it): a workflow that runs on both push and
+        # pull_request for one commit has two runs that count, and a failing one is never hidden by a passing one.
+        # Newest by run number, then attempt: a re-run (same id, run_attempt up) is that run, pending again.
+        key = (run.get("workflow_id") or run.get("path") or run.get("name"), run.get("event") or "")
+        if key not in latest or _order(run) > _order(latest[key]):
+            latest[key] = run  # a re-trigger is a new run: the older one no longer counts, as on GitHub
+    current = sorted(latest.values(), key=lambda r: r["id"])
+
+    def red(workflow: str) -> bool:
+        return any(_named(r, workflow) and _bucket(str(r.get("status") or ""), str(r.get("conclusion") or ""))
+                   in ("fail", "cancel") for r in current)
+    missing: dict[str, list[str]] = {}
+    if (short := count - len(once)) > 0:
+        missing["untold"] = [w for w in want if not red(w)] if want else \
+            [f"{short} run{'' if short == 1 else 's'} GitHub counts and doesn't list yet"]
+    elif gone := [w for w in want if not any(_named(r, w) for r in current)]:
+        missing["unstarted"] = gone
+    return current, {k: v for k, v in missing.items() if v}, ""
+
+
+def _ci_rows(project, slug: str, sha: str, want=(), after=()) -> tuple[list[dict] | None, str]:
+    """The PR head's CI from the Actions API (JSW-28): the runs that count (``head_runs``), then each one's jobs, each a
     ``gh pr checks``-shaped row. The PAT can't read check runs (a fine-grained PAT has no Checks permission), so
-    ``gh pr checks`` is refused. A run without jobs (a workflow that failed to start) is a row of its own.
+    ``gh pr checks`` is refused. A run without jobs (a workflow that failed to start) is a row of its own, and so is
+    what is still open: a workflow of ``want`` that hasn't started, or that GitHub can't tell yet, pending. A row of a
+    workflow named in ``after`` (judged after the members merge) says so (``after_land``).
 
     The plugin's contract: ``contract: gh`` in gh.sh, its cases in ``skills/_shared/contracts/gh.txt``
     (``core/tests/test_contracts.py``).
     """
-    runs, why = _api_json(project, f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100")
+    runs, missing, why = head_runs(project, slug, sha, want)
     if runs is None:
-        return None, f"actions runs: {why}"
-    latest: dict = {}
-
-    def order(run: dict) -> tuple:
-        return run.get("run_number") or 0, run.get("run_attempt") or 0, run["id"]
-
-    for run in runs.get("workflow_runs") or []:
-        if isinstance(run, dict) and isinstance(run.get("id"), int):
-            # Per workflow and event (item 162, as the plugin's mc_ci reads it): a workflow that runs on both push and
-            # pull_request for one commit has two runs that count, and a failing one is never hidden by a passing one.
-            # Newest by run number, then attempt: a re-run (same id, run_attempt up) is that run, pending again.
-            key = (run.get("workflow_id") or run.get("name"), run.get("event") or "")
-            if key not in latest or order(run) > order(latest[key]):
-                latest[key] = run  # a re-trigger is a new run: the older one no longer counts, as on GitHub
+        return None, why
     rows = []
-    for run in sorted(latest.values(), key=lambda r: r["id"]):
+    for run in runs:
         workflow = str(run.get("name") or "")
         jobs, why = _api_json(project, f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100")
         if jobs is None:
@@ -939,15 +1042,22 @@ def _ci_rows(project, slug: str, sha: str) -> tuple[list[dict] | None, str]:
             status, conclusion = str(job.get("status") or ""), str(job.get("conclusion") or "")
             rows.append({"name": str(job.get("name") or workflow), "workflow": workflow,
                          "state": (conclusion if status == "completed" and conclusion else status).upper(),
-                         "bucket": _bucket(status, conclusion), "link": str(job.get("html_url") or "")})
+                         "bucket": _bucket(status, conclusion), "link": str(job.get("html_url") or ""),
+                         "after_land": any(_named(run, w) for w in after)})
+    for kind, said in (("unstarted", ": not started yet"), ("untold", ": GitHub can't tell yet" if want else "")):
+        rows.extend({"name": f"{name}{said}", "workflow": name if want else "", "state": kind.upper(), "bucket": "pending",
+                     "link": ""} for name in missing.get(kind, []))
     return rows, ""
 
 
-def _checks(project, slug: str, sha: str) -> dict:
+def _checks(project, slug: str, sha: str, want=(), after=()) -> dict:
+    """A head's checks counted by bucket (``_ci_rows``); ``want``: the workflows a gate waits for that the machine
+    found open (``merge_check``); ``after``: those judged after the members merge, whose failing rows carry
+    ``after_land``."""
     if not SHA_RE.match(sha or ""):
         return {"error": "CI: the PR's head commit is unknown", "counts": None, "failing": [], "pending": [],
                 "total": None}
-    listed, why = _ci_rows(project, slug, sha)
+    listed, why = _ci_rows(project, slug, sha, want, after)
     if listed is None:
         return {"error": f"CI: {why}", "counts": None, "failing": [], "pending": [], "total": None}
     counts = {bucket: 0 for bucket in CHECK_BUCKETS}
@@ -957,7 +1067,8 @@ def _checks(project, slug: str, sha: str) -> dict:
         counts[bucket] += 1
         if bucket in ("fail", "cancel"):
             failing.append({"name": str(check.get("name") or ""), "workflow": str(check.get("workflow") or ""),
-                            "link": str(check.get("link") or "")})
+                            "link": str(check.get("link") or ""),
+                            **({"after_land": True} if check.get("after_land") else {})})
         elif bucket == "pending":  # by name: what a landing waiting on them says (JSW-60)
             pending.append(str(check.get("name") or ""))
     return {"error": "", "counts": counts, "failing": failing, "pending": pending, "total": sum(counts.values())}
@@ -1003,7 +1114,7 @@ def machine_refusal(answer: dict) -> str:
 def merge_check(instance: Instance) -> dict:
     """What the row shows before a merge (read on request): the machine's answer, read now (``repos.sh next``, JSW-92),
     then each open PR's checks, sensitive paths and size. Shown, never enforced here: ``repos.sh merge`` decides."""
-    from .machine import read_next
+    from .machine import checks_named, read_next
     from .setup_runs import payload
 
     answer = {"refusal": "", "review": payload(latest_review(instance)), "phase": "", "reason": "", "prs": [], "error": ""}
@@ -1026,9 +1137,16 @@ def merge_check(instance: Instance) -> dict:
         if repo["state"] != "OPEN" or repo["pr"] is None:
             continue
         view = _view(project, repo["slug"], repo["pr"])  # its head commit is what CI ran on
+        # What the machine read of its checks is the head's it read: of a head that moved since, it says nothing.
+        same = bool(repo["head"]) and view["head"].startswith(repo["head"])
+        open_ = [w for why in ("unstarted", "untold") for w in checks_named(read, repo, why)] if same else []
+        later = checks_named(read, repo, "after-land") if same else []
         answer["prs"].append({"repo": repo["repo"], "slug": repo["slug"], "number": repo["pr"], "base": repo["base"],
                               "url": f"https://github.com/{repo['slug']}/pull/{repo['pr']}", "review": repo["review"],
-                              "ci": repo["ci"], "checks": _checks(project, repo["slug"], view["head"]), **view})
+                              "ci": repo["ci"] if same else "-",
+                              # The workspace's checks judged only once the members have merged (JSW-178), by name.
+                              "after_land": later,
+                              "checks": _checks(project, repo["slug"], view["head"], open_, later), **view})
     return answer
 
 

@@ -193,6 +193,9 @@ JSW_JIRA_ROLE = os.environ.get("JSW_JIRA_ROLE", "executor")
 # it records) before it merges it, reading them every JSW_LANDING_CI_POLL_S; still running past it, it stops unmerged.
 JSW_LANDING_CI_WAIT_S = int(os.environ.get("JSW_LANDING_CI_WAIT_S", "1800"))
 JSW_LANDING_CI_POLL_S = int(os.environ.get("JSW_LANDING_CI_POLL_S", "30"))
+# JSW-178: a required check with no run at all on the head for this long is told in the Landing tab, once, with what to do
+# (close the PR and open it again); the landing goes on waiting to its end.
+JSW_LANDING_CI_START_S = int(os.environ.get("JSW_LANDING_CI_START_S", "300"))
 # JSW-102: the landing PR's head reading check=unknown (repos.sh land --check: GitHub not caught up with a merge seconds
 # old) is read again every JSW_LANDING_CHECK_POLL_S, up to JSW_LANDING_CHECK_WAIT_S; still unknown past it, the landing
 # stops unmerged, saying so (never "not a lander commit").

@@ -18,6 +18,7 @@ from core.landing import queue_landing as landings_queue_landing, run_landing
 from core.machine import read_next
 from core.models import Event, Grant, Instance, Landing
 from core.serializers import InstanceSerializer
+from core.tests.stack_doc import record_branches
 from core.tests.test_agents import client, token_for
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import _merges, _pr, _prs, _row, gh, project  # noqa: F401 - fixtures
@@ -244,6 +245,37 @@ def test_a_failing_a_running_or_no_check_is_refused_and_when_approved_needs_none
     assert r.status_code == 201, r.json()
     assert Landing.objects.get().policy["summary"] == (
         "merged by manager-2 for s under agents when approved: APPROVED at `aaaaaaa`")
+
+@pytest.mark.django_db
+def test_approved_and_green_takes_a_check_judged_after_the_land_while_a_member_is_open(project, gh):  # noqa: F811
+    """JSW-178 (item 406): under "approved and checks are green" the workspace's PR may read after-land while a member PR of
+    the set is open, and the record on the PRs says which check is judged later; every other must be green, and after-land
+    with no member open, on a member, or with no check named, is refused."""
+    record_branches(os.path.join(project.repo_path, "lib"))
+    _ready(project, gh)
+    _setting(project, "approved-green")
+    agent = _agent()
+    later = {**_pr(".", 11), "ci": "after-land", "checks": "after-land contracts.yml"}
+    for prs, said in (
+            ([later], "o/app#11 on aaaaaaaaaaaa: its CI reads after-land"),  # no member is open
+            ([later, {**_pr("lib", 7, "o/lib"), "ci": "pending"}], "o/lib#7 on aaaaaaaaaaaa: its CI reads pending"),
+            ([later, {**_pr("lib", 7, "o/lib"), "ci": "red"}], "o/lib#7 on aaaaaaaaaaaa: its CI reads red"),
+            ([{**_pr(".", 11), "ci": "red"}, {**_pr("lib", 7, "o/lib"), "ci": "green"}], "o/app#11 on aaaaaaaaaaaa: its CI reads red"),
+            ([{**_pr(".", 11), "ci": "after-land"}, {**_pr("lib", 7, "o/lib"), "ci": "green"}], "its CI reads after-land"),
+            ([{**_pr(".", 11), "ci": "green"}, {**_pr("lib", 7, "o/lib"), "ci": "after-land", "checks": "after-land ci.yml"}],
+             "o/lib#7 on aaaaaaaaaaaa: its CI reads after-land")):
+        _prs(gh, "DEM-1", *prs)
+        assert said in _refused(agent.post(URL, {}, format="json"))
+    _prs(gh, "DEM-1", later, {**_pr("lib", 7, "o/lib"), "ci": "green"})
+    r = agent.post(URL, {}, format="json")
+    assert r.status_code == 201, r.json()
+    policy = Landing.objects.get().policy
+    assert policy["checks_green"] == 1
+    assert policy["after_land"] == [{"slug": "o/app", "number": 11, "workflows": ["contracts.yml"]}]
+    assert policy["summary"] == (
+        "merged by manager-2 for s under agents when approved and green: APPROVED at `aaaaaaa`, CI green on 1 PR; "
+        "contracts.yml on o/app#11 judged later, once the members have merged and before o/app#11 does")
+
 
 @pytest.mark.django_db
 def test_an_issue_the_machine_reads_in_conflict_is_refused_with_its_reason(project, gh):  # noqa: F811
