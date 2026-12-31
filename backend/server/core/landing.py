@@ -976,7 +976,8 @@ def head_runs(project, slug: str, sha: str, want=()) -> tuple[list[dict] | None,
         if data is None:
             return None, 0, f"actions runs: {why}"
         runs = [r for r in data["workflow_runs"] if isinstance(r, dict) and isinstance(r.get("id"), int)]
-        return runs, data.get("total_count") or 0, ""
+        count = data.get("total_count")
+        return runs, count if isinstance(count, int) else 0, ""
 
     runs, count, why = listed(f"head_sha={sha}&")
     if runs is None:
