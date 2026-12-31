@@ -685,6 +685,7 @@ class _Again:
         if self.tries >= len(pauses):
             return False
         pause, self.tries = pauses[self.tries], self.tries + 1
+        why = re.sub(r"[:,]? run it again$", "", why)  # the plugin's way on for a person: here the landing does it itself
         self.progress.step("again", f"asking again in {pause} s, try {self.tries + 1} of {len(pauses) + 1}: {why}", **more)
         _pause(self.beat, time.monotonic() + pause, "an answer from GitHub")
         return True

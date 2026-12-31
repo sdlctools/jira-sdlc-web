@@ -709,6 +709,16 @@ describe("the Instances tab", () => {
       expect(screen.getByTestId("instance-CTA-1-merge-landing-steps")).toHaveTextContent("merge: o/web#5 merged into development");
     });
 
+    it("says that a running landing waits for an answer from GitHub, when it asks again, and which try it is", async () => {
+      setUp(false, withRow({ last_review: approved, last_landing: landing({
+        status: "running", finished: null,
+        steps: [{ step: "again", ok: true, detail: "asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web): nothing done", at: "" }],
+      }) }));
+      renderApp("/projects/cta/instances");
+      const steps = await screen.findByTestId("instance-CTA-1-merge-landing-steps");
+      expect(steps).toHaveTextContent(/^waiting for an answer from GitHub: asking again in 15 s, try 2 of 6: .*\(o\/web\): nothing done$/);
+    });
+
     it("shows a landing whose pull requests all merged as landed, with what failed after it", async () => {
       setUp(false, withRow({ last_review: approved, last_landing: landing({
         status: "done", finished: "2026-11-26T09:05:00Z", merged: ["https://github.com/o/web/pull/5"],

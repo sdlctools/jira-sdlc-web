@@ -49,6 +49,7 @@ def test_the_first_fetches_get_no_answer_and_a_later_one_does(one, gh, clock):  
     assert _again(landing) == ["asking again in 15 s, try 2 of 6", "asking again in 30 s, try 3 of 6",
                                "asking again in 60 s, try 4 of 6"]
     assert all(s["ok"] and NO in s["detail"] for s in landing.steps if s["step"] == "again")
+    assert "run it again" not in " ".join(s["detail"] for s in landing.steps)  # nobody has to: the landing does
     assert clock.at - 1000 == 105 and len(_merge_calls(gh)) == 4 and Landing.objects.count() == 1
     assert landing.entries.count() == 4  # a new one for each call
 

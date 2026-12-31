@@ -423,7 +423,17 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   once, with what to do, and is the landing's reason when it still hasn't started at the end (JSW-178). Which of the
   workspace's checks only the merge can turn green is the project's to declare (`JST_CI_AFTER_LAND`, the plugin's
   `project-config.md`): the members merge past them, and the workspace's PR merges last, once they are green on the
-  lander's commit. Anything else merge refuses
+  lander's commit. **No answer from GitHub** (merge's exit 4: a read that wasn't complete, or no answer in time to a
+  merge, a lock or a push; JSW-179) is no refusal: the same landing asks again after 15, 30, 60, 120 and 240 seconds
+  (`JSW_LANDING_RETRY_S`), beating meanwhile, each time with a new entry and a step in the Landing tab that says why, when
+  and which try (`again`); a merge by policy asks its own read again the same way. An answered call starts the pauses anew.
+  After the last one it ends with the reason and "(asked 6 times)". Each call reads the approval, the checks and the
+  setting anew and pins its merge to the head it read, so asking again merges nothing twice and nothing that moved. A
+  merge whose answer didn't come (`unanswered=merge`) is looked up on GitHub after the next call and told as merged once
+  (`landing.late_merges`), counted from the call that asked for it (kept on the step, so a restart's `lost_end` has it);
+  a lander's commit whose push got no answer (`unanswered=land`) is known as the landing's own by its next policy check;
+  and a lock an earlier call left is taken over at once, by the name the landing hands the plugin (`JSW_HOLDER`,
+  `landing.holder`). Anything else merge refuses
   (no approval on a head, a push since, a conflict) fails the landing with merge's reason: "not merged: …" while nothing
   merged, "partly merged: …" with which PRs merged and which are still open after some did. Once every PR of the set has
   merged it is `done`, whatever fails after it (told as a failed step: no new merge is needed). A landing whose worker was
