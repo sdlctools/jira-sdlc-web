@@ -631,6 +631,7 @@ describe("the Instances tab", () => {
 
     it("says which red check is judged once the members have merged, never among the failing ones (JSW-178)", async () => {
       setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
+      vi.mocked(setupApi.getRunStream).mockResolvedValue({ entries: [], offset: 0, status: "done", run: approved, asks: [] });
       const contracts = { name: "pair", workflow: "Contracts", link: "https://ci/2", after_land: true };
       const prs = (failing: MergeCheck["prs"][0]["checks"]["failing"]) => [{ ...CHECK.prs[0], after_land: ["contracts.yml"],
         checks: { error: "", counts: { pass: 0, fail: failing.length, pending: 0, skipping: 0, cancel: 0 }, total: failing.length, failing } }];
