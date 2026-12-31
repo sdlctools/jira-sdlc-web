@@ -526,10 +526,11 @@ class _Progress:
         self.call = 0
 
     def heard(self, entry: UserEntry) -> None:
-        """That call has ended, and what it said is on the row: kept with the last step there is, no step of its own."""
+        """That call has ended, and what it said is on the row, the merges asked for and not answered too (after the last try no
+        pause follows to keep them): kept with the last step there is, no step of its own."""
         self.call = entry.pk
         if self.steps:
-            self.steps[-1]["call"] = entry.pk
+            self.steps[-1].update(call=entry.pk, **self.unanswered())
             Landing.objects.filter(pk=self.landing.pk, status="running").update(steps=self.steps, heartbeat_at=timezone.now())
 
     def theirs(self, ref: str, said: str, *, live: bool = True) -> None:
@@ -543,6 +544,11 @@ class _Progress:
         rows = self.late.setdefault(f"{row['slug']}#{row['number']}", [])
         if not any(r.get("commit") == row.get("commit") for r in rows):
             rows.append(row)
+
+    def unanswered(self) -> dict:
+        """What a step keeps of ``late`` for a restart: every commit asked for."""
+        rows = [row for rows in self.late.values() for row in rows]
+        return {"unanswered": rows} if rows else {}
 
     def asked(self) -> str:
         """What was asked for and not answered, in words ("" for nothing)."""
@@ -776,10 +782,8 @@ class _Again:
         why = _ONE_CALLS.sub("", why)
         # the reason gives way, never what is known: a step's detail is cut at 500
         said = f"{why if len(why) <= 200 else why[:199] + '…'}. {self.progress.known()}"
-        late = [row for rows in self.progress.late.values() for row in rows]
         self.progress.step("again", f"asking again in {pause} s, {turn}: {said}",
-                           next_at=(timezone.now() + timedelta(seconds=pause)).isoformat(),
-                           **({"unanswered": late} if late else {}))
+                           next_at=(timezone.now() + timedelta(seconds=pause)).isoformat(), **self.progress.unanswered())
         _pause(self.beat, time.monotonic() + pause, "an answer")
         self.progress.begun(f"waited {pause} s, {turn} has begun: {said}")
         return True

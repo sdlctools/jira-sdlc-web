@@ -690,6 +690,22 @@ def test_killed_after_two_commits_were_asked_for_either_is_the_landings(one, gh,
     assert landing.merged == ["o/web#9"] and landing.error == f"{LOST}; partly merged: o/web#9 merged; still open: o/app#11"
 
 
+def test_killed_in_its_closing_reads_a_merge_only_the_last_try_asked_for_is_the_landings(one, gh, monkeypatch):  # noqa: F811
+    """No pause follows the last try, so no step says that it waits: the commit it asked for is kept all the same."""
+    _answers(gh, "DEM-1", *[(4, SLOW)] * 5, (4, ASKED))
+    landing, real = queue_landing(one, by="s"), landings.outcome
+
+    def killed(*args):
+        raise Killed
+    monkeypatch.setattr(landings, "outcome", killed)
+    with pytest.raises(Killed):
+        run_landing(landing.pk)
+    monkeypatch.setattr(landings, "outcome", real)
+    _now(gh, web="MERGED")
+    _found_lost(landing)
+    assert landing.merged == ["o/web#9"] and landing.error == f"{LOST}; partly merged: o/web#9 merged; still open: o/app#11"
+
+
 def test_killed_after_a_late_merge_was_told_it_is_not_asked_about_again(one, gh, clock):  # noqa: F811
     _answers(gh, "DEM-1", (4, ASKED), (4, SLOW))
     landing = _killed_in_pause(one, gh, clock, 2, lambda: _now(gh, web="MERGED"))
