@@ -653,9 +653,17 @@ export type BehindTip = { repo: string; base: string; key: string; sha: string }
 /** Every step a landing records (`core/landing.py`), each labelled in `instances.landing.step`. `gate`, `review`, `check`,
  * `paused` and `resume` are only old landings', kept as they were recorded (repos.sh gate is gone since JSW-93). */
 export type LandingStepName =
-  | "merge" | "land" | "ci" | "comment" | "merged" | "notice" | "tip" | "conflicts"
+  | "merge" | "land" | "ci" | "again" | "comment" | "merged" | "notice" | "tip" | "conflicts"
   | "gate" | "review" | "check" | "paused" | "resume";
-export type LandingStep = { step: LandingStepName; ok: boolean; detail: string; at: string };
+export type LandingStep = {
+  step: LandingStepName;
+  ok: boolean;
+  detail: string;
+  at: string;
+  /** `again` only (JSW-179): when the pause it names ends and the next try begins, or began (`begun`). */
+  next_at?: string;
+  begun?: boolean;
+};
 
 /** Merging an approved issue's PR(s) from the app, one landing at a time per project (JSW-21). */
 export type Landing = {

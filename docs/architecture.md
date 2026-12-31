@@ -423,7 +423,34 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   once, with what to do, and is the landing's reason when it still hasn't started at the end (JSW-178). Which of the
   workspace's checks only the merge can turn green is the project's to declare (`JST_CI_AFTER_LAND`, the plugin's
   `project-config.md`): the members merge past them, and the workspace's PR merges last, once they are green on the
-  lander's commit. Anything else merge refuses
+  lander's commit. **No answer from GitHub** (merge's exit 4: a read that wasn't complete, or no answer in time to a
+  merge, a lock or a push; JSW-179) is no refusal: the same landing asks again after 15, 30, 60, 120 and 240 seconds
+  (`JSW_LANDING_RETRY_S`), beating meanwhile, each time with a new entry and a step in the Landing tab that says why, when
+  and which try (`again`), its time by the reader's clock (`next_at`) and, once the pause is over, that the try has begun
+  (`begun`); a merge by policy asks its own read again the same way. An answered call starts the pauses anew.
+  After the last one it ends with the reason and "(asked 6 times)". The plugin speaks of one call alone, and a read that failed
+  can't see what an earlier call merged: so each such step, and each ending, says what the landing knows of all its calls
+  (`_Progress.known`, `landing.outcome`): what merged, which merge was asked for and not answered, or that it merged nothing. Each call reads the approval, the checks and the
+  setting anew and pins its merge to the head it read, so asking again merges nothing twice and nothing that moved. A
+  merge whose answer didn't come (`unanswered=merge`) is looked up on GitHub after the next call and told as merged once
+  (`landing.late_merges`), or as one that can't go through any more, once the head has moved from the commit asked for.
+  **Whose a merge is** (JSW-179) is GitHub's own record's to say (`landing.merged_pr`: the commit that merged, who merged it, and
+  this app's own account), never the end of a call: `gh pr merge` ends well on a pull request that has merged already, on any
+  commit. So the plugin reads that record after every merge call, and says `merged=` only for the commit it asked for merged by
+  its own account, else `other=`, whose it was. The app counts as its own what `merged=` names; an unanswered merge that GitHub
+  shows on a commit asked for, since it asked, by this account (`landing.whose`; the commits are kept on the step); and, only
+  when a merge call never said how it ended (killed, or its worker lost), what this account has merged since that call began.
+  Every step says up to which call it has heard them out (`call`), so after a restart `lost_end` knows whether a call was still
+  running: in a pause none was, and a merge by hand is somebody else's. Somebody else's merge is said with GitHub's name for who
+  it was, is never in the landing's `merged`, gets no record of a policy's approval (a record names the approved commit of its
+  own pull request alone; on the landing pull request that the lander opens later, those of the pull requests this landing
+  merged itself, or none), and the landing goes on as after any member merged by hand. A landing is `done` only when the set has
+  merged and some of it is its own: a set that others merged whole ends it `failed`, "this landing merged nothing: the set has
+  merged without it", with who merged what. Where the app's account is also a person's own, only the commit and the time tell
+  their merges apart;
+  a lander's commit whose push got no answer (`unanswered=land`) is known as the landing's own by its next policy check;
+  and a lock an earlier call left is taken over at once, by the name the landing hands the plugin (`JSW_HOLDER`,
+  `landing.holder`). Anything else merge refuses
   (no approval on a head, a push since, a conflict) fails the landing with merge's reason: "not merged: …" while nothing
   merged, "partly merged: …" with which PRs merged and which are still open after some did. Once every PR of the set has
   merged it is `done`, whatever fails after it (told as a failed step: no new merge is needed). A landing whose worker was

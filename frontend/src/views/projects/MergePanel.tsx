@@ -9,7 +9,7 @@ import SyncRoundedIcon from "@mui/icons-material/SyncRounded";
 
 import { refusalText } from "../../api/client";
 import { requestExecutorRun, type SetupRun } from "../../api/setup";
-import type { Instance, Landing, MergeCheck, MergeCheckPr } from "../../api/types";
+import type { Instance, Landing, LandingStep, MergeCheck, MergeCheckPr } from "../../api/types";
 import { cancelLanding, getMergeCheck, requestLanding } from "../../api/workspace";
 import { ConfirmDialog } from "../../design-system/components/dialogs";
 import { InlineAlert, StateBadge, type StateBadgeState } from "../../design-system/components/feedback";
@@ -203,7 +203,13 @@ export default function MergePanel({ slug, issueKey, instance, landing, review, 
 }
 
 export function LandingLine({ landing, when, testId }: { landing: Landing; when: (v: string) => string; testId: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  // When a pause between two tries ends (JSW-179), by the reader's clock. It stands after the detail, whose last words may be
+  // "… merged": so it says that the time is the try's.
+  const nextAt = (step: LandingStep | null) =>
+    step?.next_at === undefined
+      ? ""
+      : ` ${t(step.begun === true ? "instances.landing.stepBegunAt" : "instances.landing.stepNextAt", { time: new Intl.DateTimeFormat(i18n.language, { timeStyle: "medium" }).format(new Date(step.next_at)) })}`;
   const last = landing.steps.length > 0 ? landing.steps[landing.steps.length - 1] : null;
   const line =
     landing.status === "queued"
@@ -211,7 +217,7 @@ export function LandingLine({ landing, when, testId }: { landing: Landing; when:
         ? t("instances.landing.status.queuedAfter", { keys: landing.after.join(", ") })
         : t("instances.landing.status.queuedNext")
       : landing.status === "running"
-        ? t("instances.landing.status.running", { step: last?.detail ?? "" })
+        ? `${t("instances.landing.status.running", { step: last?.detail ?? "" })}${nextAt(last)}`
         : landing.status === "paused"
           ? t("instances.landing.status.paused")
           : landing.status === "resumed" && landing.resumed_by !== null
@@ -254,6 +260,7 @@ export function LandingLine({ landing, when, testId }: { landing: Landing; when:
           {landing.steps.map((step, i) => (
             <li key={i}>
               {t(`instances.landing.step.${step.step}`)}: <span dir="ltr">{step.detail}</span>
+              {nextAt(step)}
               {!step.ok && ` (${t("instances.landing.stepFailed")})`}
             </li>
           ))}

@@ -132,17 +132,20 @@ def ci_refusal(row: dict, checks: dict) -> str:
 
 def summary(policy: dict) -> str:
     """What a merge by policy's record says (its PR comments, ``policy["summary"]``): who asked, under which setting,
-    what was checked."""
+    what was checked on its ``prs``: with none, no word of an approval or a check (JSW-179)."""
+    who = f"merged by {policy['by']} under {grants.MERGE_LABELS[policy['policy']]}"
+    if not policy.get("prs"):
+        return who
     heads = policy.get("heads") or sorted({pr["head"][:7] for pr in policy.get("prs", []) if pr.get("head")})
     checked = f"APPROVED at {', '.join(f'`{sha}`' for sha in heads) or 'its reviewed head'}"
     if policy["policy"] == "approved-green":
-        green = policy.get("checks_green") or 0
-        checked += f", CI green on {green} PR{'' if green == 1 else 's'}"
+        if green := policy.get("checks_green") or 0:
+            checked += f", CI green on {green} PR{'' if green == 1 else 's'}"
         checked += "".join(f"; {', '.join(pr['workflows'])} on {pr['slug']}#{pr['number']} judged later, once the members "
                            f"have merged and before {pr['slug']}#{pr['number']} does" for pr in policy.get("after_land") or [])
     if policy.get("qa") == "required":
         checked += ", QA cleared"
-    return f"merged by {policy['by']} under {grants.MERGE_LABELS[policy['policy']]}: {checked}"
+    return f"{who}: {checked}"
 
 
 def check(instance: Instance, *, by: str) -> dict:

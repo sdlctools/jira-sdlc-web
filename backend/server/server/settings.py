@@ -196,6 +196,9 @@ JSW_LANDING_CI_POLL_S = int(os.environ.get("JSW_LANDING_CI_POLL_S", "30"))
 # JSW-178: a required check with no run at all on the head for this long is told in the Landing tab, once, with what to do
 # (close the PR and open it again); the landing goes on waiting to its end.
 JSW_LANDING_CI_START_S = int(os.environ.get("JSW_LANDING_CI_START_S", "300"))
+# JSW-179: a merge call that couldn't read everything, or got no answer from GitHub, is asked again by the same landing after
+# each of these pauses, in seconds; an answered call starts them anew. After the last one the landing ends with the reason.
+JSW_LANDING_RETRY_S = tuple(int(s) for s in os.environ.get("JSW_LANDING_RETRY_S", "15,30,60,120,240").split(",") if s.strip())
 # JSW-102: the landing PR's head reading check=unknown (repos.sh land --check: GitHub not caught up with a merge seconds
 # old) is read again every JSW_LANDING_CHECK_POLL_S, up to JSW_LANDING_CHECK_WAIT_S; still unknown past it, the landing
 # stops unmerged, saying so (never "not a lander commit").

@@ -49,6 +49,10 @@ JSW_DATA_ROOT = Path(f"{_DB}-data")
 os.environ["JSW_DATA_ROOT"] = str(JSW_DATA_ROOT)
 atexit.register(shutil.rmtree, JSW_DATA_ROOT, ignore_errors=True)
 
+# A merge call that ends unknown isn't asked again here (JSW-179): its pauses are minutes. The tests of the asking
+# (core/tests/test_landing_late.py) set them, on a clock of their own.
+JSW_LANDING_RETRY_S = ()
+
 # The fake claude of the run tests takes its instructions from these (core/tests/test_setup_runs.py).
 JSW_RUN_ENV_PASS = "FAKE_CLAUDE,FAKE_ARGS,FAKE_OUT,FAKE_QUESTION,FAKE_RESULT,FAKE_SLEEP,FAKE_NOTICE"
 
