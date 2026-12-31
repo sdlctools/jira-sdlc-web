@@ -195,7 +195,8 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
     sys.exit(code)
 if sys.argv[1] == "merge":  # repos.sh merge through the app's entry (JSW-92: contracts/repos-merge.txt, user-entry.txt)
     key = sys.argv[2]
-    names = ("JSW_ENTRY", "JSW_ENTRY_SECRET", "JSW_URL", "JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "CLAUDE_CODE_SESSION_ID")
+    names = ("JSW_ENTRY", "JSW_ENTRY_SECRET", "JSW_URL", "JSW_RUN", "JSW_USER_SH", "JSW_TOKEN", "CLAUDE_CODE_SESSION_ID",
+             "JSW_HOLDER")
     with open(os.path.join(d, "merge-log"), "a") as log:
         log.write(json.dumps({"argv": sys.argv[1:], "env": {k: os.environ.get(k) for k in names}, "cwd": os.getcwd()}) + "\n")
     answers = os.path.join(d, f"merge-{key}.json")  # [{exit, out}]: each call takes the first; none left, it merges

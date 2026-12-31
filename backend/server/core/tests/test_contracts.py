@@ -149,13 +149,13 @@ GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "re
 # What a head's checks read (JSW-178): the one way, read here as the plugin's machine reads it; `want` and `reads` are the
 # case's own words.
 GH_CI = {"ci-count-one", "ci-count-two", "ci-count-none", "ci-plain-red", "ci-plain-newer-attempt", "ci-untold",
-         "ci-unstarted", "ci-one-unstarted", "ci-filtered-enough", "ci-plain-fails"}
+         "ci-unstarted", "ci-one-unstarted", "ci-filtered-enough", "ci-plain-fails", "ci-short-red", "ci-plain-empty"}
 LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "add": "", "remove": "",
          "remove-none": 4, "self": 2, "not-found": 4}
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
 MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-ci-untold": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
-         "merge-after-failed": 0, "merge-partly-unknown": 4}
+         "merge-after-failed": 0, "merge-partly-unknown": 4, "merge-unanswered": 4, "merge-landed-unanswered": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -724,6 +724,8 @@ def test_gh_ci_reading(monkeypatch, name):
         asked.append(path)
         if path == "filtered":
             return 0, lines[0], ""
+        if case.attrs.get("plain") == "empty":  # asked for, and it answers nothing, with no error (JSW-179)
+            return 0, "", ""
         return (0, lines[1], "") if len(lines) > 1 else (case.code, "", case.stderr)
     monkeypatch.setattr(landing, "gh", gh)
     runs, missing, why = landing.head_runs(None, "acme/app", SHA, want)
@@ -734,7 +736,7 @@ def test_gh_ci_reading(monkeypatch, name):
     assert (runs is None) == (reads == "unknown") == bool(why)
     for kind in ("unstarted", "untold"):
         assert missing.get(kind, []) == [w for w in case.attrs.get(kind, "").split(",") if w]
-    second = ["plain"] if len(lines) > 1 or case.stderr else []
+    second = ["plain"] if len(lines) > 1 or case.stderr or "plain" in case.attrs else []
     assert asked == ["filtered", *second] * 2  # read twice here: each time each list once, the plain one only when asked for
 
 
@@ -841,6 +843,10 @@ def test_repos_merge(name):
     if name == "merge-partly-unknown":  # item 1018: one merged, then a read failed: which is said
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert not found.get("state") and "acme/app#11 merged" in found["error"]
+        return
+    if name == "merge-landed-unanswered":  # JSW-179: the lander's push unanswered, then a read: what may be there is named
+        assert [row["slug"] for row in found["merged"]] == ["acme/app"] and not found.get("landed") and found["error"]
+        assert found["unanswered"] == [{"what": "land", "slug": "acme/parent", "number": None, "commit": "89abcdef0123"}]
         return
     assert found["merged"] == [] and found["error"] and not found.get("landed")  # no lander ran
     if name == "merge-ci-pending":

@@ -653,7 +653,7 @@ export type BehindTip = { repo: string; base: string; key: string; sha: string }
 /** Every step a landing records (`core/landing.py`), each labelled in `instances.landing.step`. `gate`, `review`, `check`,
  * `paused` and `resume` are only old landings', kept as they were recorded (repos.sh gate is gone since JSW-93). */
 export type LandingStepName =
-  | "merge" | "land" | "ci" | "comment" | "merged" | "notice" | "tip" | "conflicts"
+  | "merge" | "land" | "ci" | "again" | "comment" | "merged" | "notice" | "tip" | "conflicts"
   | "gate" | "review" | "check" | "paused" | "resume";
 export type LandingStep = { step: LandingStepName; ok: boolean; detail: string; at: string };
 
