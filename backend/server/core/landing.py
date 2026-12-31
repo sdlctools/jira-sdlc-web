@@ -732,7 +732,9 @@ class _Again:
             return False
         pause, self.tries = pauses[self.tries], self.tries + 1
         turn = f"try {self.tries + 1} of {len(pauses) + 1}"
-        said = f"{_ONE_CALLS.sub('', why)[:300]}. {self.progress.known()}"
+        why = _ONE_CALLS.sub("", why)
+        # the reason gives way, never what is known: a step's detail is cut at 500
+        said = f"{why if len(why) <= 200 else why[:199] + '…'}. {self.progress.known()}"
         late = [row for rows in self.progress.late.values() for row in rows]
         self.progress.step("again", f"asking again in {pause} s, {turn}: {said}",
                            next_at=(timezone.now() + timedelta(seconds=pause)).isoformat(),

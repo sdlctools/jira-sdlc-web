@@ -168,8 +168,9 @@ def test_nothing_merged_and_nothing_readable_claims_neither(one, gh, monkeypatch
 def test_a_merge_asked_for_and_nothing_readable_names_it(one, gh):  # noqa: F811
     (gh / "unknown-DEM-1").touch()
     (gh / "prs-DEM-1.json").write_text("[]")
-    _answers(gh, "DEM-1", (4, f"key=DEM-1\nunanswered=merge o/app#11 {'a' * 12}\nerror=o/app#11: GitHub refused the merge "
-                              "(HTTP 502), and whether it went through can't be read (HTTP 502), run it again\n"))
+    _answers(gh, "DEM-1", (4, f"key=DEM-1\nunanswered=merge o/app#11 {'a' * 12}\nerror=o/app#11: no answer from GitHub in "
+                              "30 s (o/app), and whether it went through can't be read (no answer from GitHub in 30 s (o/app)), "
+                              "run it again\n"))
     landing = _land(one)
     assert landing.status == "failed" and landing.error.startswith(
         "not known to have merged: the merge of o/app#11 asked for, no answer from GitHub: it may still go through; whether "

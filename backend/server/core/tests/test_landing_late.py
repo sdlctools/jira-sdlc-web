@@ -152,6 +152,14 @@ def test_a_member_merged_and_the_workspaces_merge_not_answered_names_both(one, g
                              f"still go through. It stopped on: {SILENCE}")
 
 
+def test_a_long_reason_never_cuts_off_what_is_known(one, gh):  # noqa: F811
+    _now(gh, web="MERGED")
+    _answers(gh, "DEM-1", (4, PARTLY), *[(4, SLOW.replace("fetch failed: ", "fetch failed: " + "a long word of git's " * 40))] * 9)
+    again = [s["detail"] for s in _land(one).steps if s["step"] == "again"]
+    assert len(again) == 5 and all(said.endswith("So far: o/web#9 merged") and len(said) < 500 for said in again)
+    assert "….\N{SPACE}So far" in again[-1]
+
+
 def test_a_pause_says_when_it_goes_on_and_then_that_the_next_try_has_begun(one, gh, clock):  # noqa: F811
     _answers(gh, "DEM-1", (4, SLOW))
     seen, sleep, landing = [], clock.sleep, queue_landing(one, by="s")
