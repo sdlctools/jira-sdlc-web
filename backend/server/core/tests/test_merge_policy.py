@@ -407,7 +407,7 @@ def test_a_policy_landing_refuses_on_an_unknown_read(project, gh):  # noqa: F811
     landing.refresh_from_db()
     assert landing.status == "failed" and _merge_calls(gh) == []
     assert landing.error == ("not merged: repos.sh next reads unknown (GitHub couldn't list web's PRs), so not every "
-                             "open head is known")
+                             "open head is known; this landing merged nothing; still open: o/app#11")
 
 
 def test_the_lander_vouches_for_its_commit_only_on_what_was_checked_or_the_base(tmp_path):

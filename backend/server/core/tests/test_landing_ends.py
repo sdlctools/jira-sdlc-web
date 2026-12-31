@@ -157,11 +157,24 @@ def test_a_merge_killed_before_any_merge_is_not_merged(one, gh, monkeypatch):  #
     assert (landing.status, landing.error, landing.merged) == ("failed", "not merged: repos.sh merge timed out after 15 min", [])
 
 
-def test_nothing_merged_and_nothing_readable_claims_neither(one, gh):  # noqa: F811
+def test_nothing_merged_and_nothing_readable_claims_neither(one, gh, monkeypatch):  # noqa: F811
     (gh / "unknown-DEM-1").touch()
-    _answers(gh, "DEM-1", (4, "key=DEM-1\nerror=o/app#11: GitHub refused the merge, and whether it went through can't be read\n"))
+    _killed(monkeypatch, "key=DEM-1\n")
     landing = _land(one)
-    assert landing.status == "failed" and landing.error.startswith("nothing is known to have merged (o/app#11: ")
+    assert landing.status == "failed" and landing.error.startswith(
+        "nothing is known to have merged (repos.sh merge timed out after 15 min); reading it again: ")
+
+
+def test_a_merge_asked_for_and_nothing_readable_names_it(one, gh):  # noqa: F811
+    (gh / "unknown-DEM-1").touch()
+    (gh / "prs-DEM-1.json").write_text("[]")
+    _answers(gh, "DEM-1", (4, f"key=DEM-1\nunanswered=merge o/app#11 {'a' * 12}\nerror=o/app#11: GitHub refused the merge "
+                              "(HTTP 502), and whether it went through can't be read (HTTP 502), run it again\n"))
+    landing = _land(one)
+    assert landing.status == "failed" and landing.error.startswith(
+        "not known to have merged: the merge of o/app#11 asked for, no answer from GitHub: it may still go through; whether "
+        "anything is left isn't known: ")
+    assert not any(lie in landing.error for lie in LIES)
 
 
 def test_merged_by_hand_while_it_was_queued_ends_merged(one, gh, project):  # noqa: F811

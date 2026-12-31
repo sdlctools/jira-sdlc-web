@@ -145,7 +145,7 @@ STATUSCHECK_BRANCHES = {"branches-read": (("INFO", "INFO"), "MEMBERS=none\nBASE_
 # user.sh (JSW-91): never parsed here (inside an app run it refuses): every case and its exit code.
 USER_COMMANDS = {"merge": 0, "merge-members": 0, "merge-not-covered": 1, "merge-in-app-run": 1, "land": 0,
                  "land-qa-required": 1, "relink": 0, "confirm-fixes": 0, "dismiss": 0, "override": 0, "unknown": 4}
-GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged-at", "review-status", "api-error"}
+GH = {"actions-runs", "actions-jobs", "pr-view", "base-tip", "pr-merged", "review-status", "api-error"}
 # What a head's checks read (JSW-178): the one way, read here as the plugin's machine reads it; `want` and `reads` are the
 # case's own words.
 GH_CI = {"ci-count-one", "ci-count-two", "ci-count-none", "ci-plain-red", "ci-plain-newer-attempt", "ci-untold",
@@ -155,7 +155,8 @@ LINKS = {"list": {"key": "XX-2", "blocks": ["XX-3"], "blocked_by": ["XX-1"]}, "a
 GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
 MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-ci-untold": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
-         "merge-after-failed": 0, "merge-partly-unknown": 4, "merge-unanswered": 4, "merge-landed-unanswered": 4}
+         "merge-after-failed": 0, "merge-partly-unknown": 4, "merge-unanswered": 4, "merge-landed-unanswered": 4,
+         "merge-unread": 4}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -684,7 +685,7 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
-        "pr-merged-at": ("api", "repos/acme/app/pulls/7", "--jq", ".merged_at"),
+        "pr-merged": ("api", "repos/acme/app/pulls/7", "--jq", "[.merged_at, .head.sha, .merged_by.login] | @tsv"),
         "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
@@ -796,16 +797,20 @@ def test_gh_base_tip(monkeypatch):
                      "sha": "89abcdef0123456789abcdef0123456789abcdef"}]
 
 
-def test_gh_pr_merged_at(monkeypatch):
-    """When a PR merged (JSW-163): a time, or why it isn't known, never a guess (null: it hasn't merged)."""
-    monkeypatch.setattr(landing, "gh", _gh_from("pr-merged-at"))
-    when, why = landing.merged_at(None, "acme/app", 7)
-    assert (when.isoformat(), why) == ("2026-12-24T16:02:11+00:00", "")
+def test_gh_pr_merged(monkeypatch):
+    """When a PR merged (JSW-163), on which commit and by whom (JSW-179): all as GitHub has it, or why it isn't known,
+    never a guess (no time: it hasn't merged)."""
+    monkeypatch.setattr(landing, "gh", _gh_from("pr-merged"))
+    merge, why = landing.merged_pr(None, "acme/app", 7)
+    assert (merge["at"].isoformat(), merge["head"], merge["by"], why) == ("2026-12-24T16:02:11+00:00", SHA, "sdlctools-bot", "")
     monkeypatch.setattr(landing, "gh", _gh_from())
-    when, why = landing.merged_at(None, "acme/app", 7)
-    assert when is None and "Not Found" in why
-    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, "null\n", ""))
-    assert landing.merged_at(None, "acme/app", 7)[0] is None
+    merge, why = landing.merged_pr(None, "acme/app", 7)
+    assert merge is None and "Not Found" in why
+    for answer, why in ((f"\t{SHA}\t\n", "it hasn't merged"), ("null\n", "null"), ("2026-12-24T16:02:11Z\t\t\n", "2026-12-24T16:02:11Z")):
+        monkeypatch.setattr(landing, "gh", lambda *a, answer=answer, **k: (0, answer, ""))
+        assert landing.merged_pr(None, "acme/app", 7) == (None, why)
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, f"2026-12-24T16:02:11Z\t{SHA}\t\n", ""))
+    assert landing.merged_pr(None, "acme/app", 7)[0]["by"] == ""  # GitHub names nobody: said as unknown, still merged
 
 
 def test_gh_merge_and_the_lander_are_no_longer_the_apps():
@@ -843,6 +848,10 @@ def test_repos_merge(name):
     if name == "merge-partly-unknown":  # item 1018: one merged, then a read failed: which is said
         assert found["merged"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab"}]
         assert not found.get("state") and "acme/app#11 merged" in found["error"]
+        return
+    if name == "merge-unread":  # JSW-179: it speaks of its own call alone, and names nothing merged or asked for
+        assert (found["merged"], found["unanswered"]) == ([], []) and not found.get("landed")
+        assert found["error"].endswith(": this call merged nothing, run it again") and "nothing done" not in found["error"]
         return
     if name == "merge-landed-unanswered":  # JSW-179: the lander's push unanswered, then a read: what may be there is named
         assert [row["slug"] for row in found["merged"]] == ["acme/app"] and not found.get("landed") and found["error"]

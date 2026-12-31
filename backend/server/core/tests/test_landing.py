@@ -101,13 +101,19 @@ if args[:2] == ["api", "graphql"]:  # a commit's jsw/review (contracts/gh.txt, r
     context = json.load(open(path)) if os.path.exists(path) else None
     print(json.dumps({"data": {"viewer": {"login": "bot"}, "repository": {"object": {"status": {"context": context}}}}}))
     sys.exit(0)
-if args[:1] == ["api"] and "/pulls/" in args[1]:  # when a PR merged (contracts/gh.txt, pr-merged-at): merged-at-<slug>-<n>, else now
+if args[:1] == ["api"] and "/pulls/" in args[1]:  # how a PR merged (contracts/gh.txt, pr-merged): merged-at-<slug>-<n>, else now
+    # once it has; on merged-head-<slug>-<n>, else the head every PR has here; by merged-by-<slug>-<n>, else the PAT's account
     import datetime
     _, owner, repo, _, n = args[1].split("/")
     path = os.path.join(d, "merged-at-" + name(owner + "/" + repo, n))
     if os.path.exists(path) and open(path).read() == "fail":
         sys.exit("gh: Not Found (HTTP 404)")
-    print(open(path).read() if os.path.exists(path) else datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    def of(what, other):
+        found = os.path.join(d, f"merged-{what}-" + name(owner + "/" + repo, n))
+        return open(found).read() if os.path.exists(found) else other
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    at = of("at", now if state.get(f"{owner}/{repo}#{n}") == "MERGED" else "")
+    print("\t".join([at, of("head", "a" * 40), of("by", "bot") if at else ""]))
     sys.exit(0)
 if args[:1] == ["api"] and "/branches/" in args[1]:
     print(open(os.path.join(d, "tip")).read().strip() if os.path.exists(os.path.join(d, "tip")) else "0" * 40)

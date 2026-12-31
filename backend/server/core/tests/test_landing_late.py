@@ -7,7 +7,7 @@ with it. No test waits: the landing's clock is its own (``clock``).
 
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from django.utils import timezone
@@ -21,14 +21,41 @@ from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import (  # noqa: F401 - fixtures
     _answers, _approve, _land, _merge_calls, _pr, _prs, _row, clock, gh, project,
 )
-from core.tests.test_landing_ends import LIES, ROOT, WEB, _lost, _now, one  # noqa: F401 - fixtures
+from core.tests.test_landing_ends import ROOT, WEB, _lost, _lost_in_its_merge, _now, one  # noqa: F401 - fixtures
 from core.tests.test_merge_policy import URL, _agent, _fresh_agents, _ready  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.django_db
 NO = "no answer from GitHub in 30 s (o/app)"
-SLOW = f"key=DEM-1\nerror=fetch failed: {NO}: nothing done, run it again\n"
-ASKED = "key=DEM-1\nunanswered=merge o/web#9 aaaaaaaaaaaa\nerror=o/web#9: no answer from GitHub in 30 s (o/web), and " \
-        "GitHub doesn't show it as merged: it may still go through, run it again\n"
+
+
+def _printed(name: str) -> str:
+    """What the plugin really prints there (contracts/repos-merge.txt, checked against repos.sh by its check-machine.sh),
+    about this file's issue: its member's PR o/web#9 on ``aaaaaaaaaaaa``, the workspace's o/app#11."""
+    said = cases("repos-merge")[name].stdout
+    for theirs, ours in (("XX-5", "DEM-1"), ("acme/parent#4", "o/app#11"), ("acme/parent", "o/app"), ("merged=app ", "merged=web "),
+                         ("acme/app#11 0123456789ab", f"o/web#9 {HEAD}"), ("acme/app#11", "o/web#9"), ("acme/app", "o/web")):
+        said = said.replace(theirs, ours)
+    return said + "\n"
+
+
+HEAD = "a" * 12  # every PR's here, 12 hex, as the plugin names one
+SLOW, ASKED = _printed("merge-unread"), _printed("merge-unanswered")
+PARTLY, LANDER = _printed("merge-partly-unknown"), _printed("merge-landed-unanswered")
+WAITED = "the merge of o/web#9 asked for, no answer from GitHub: it may still go through"
+BY_HAND = f"o/web#9 was merged by ada on {'f' * 12}, not by this landing, which had asked for {HEAD}"
+
+
+def _merged_by_hand(gh, *, head="f" * 40, by="ada", at=None):  # noqa: F811
+    """A person merged o/web#9 on GitHub, on ``head``."""
+    _now(gh, web="MERGED")
+    (gh / "merged-head-o_web-9").write_text(head)
+    (gh / "merged-by-o_web-9").write_text(by)
+    if at is not None:
+        (gh / "merged-at-o_web-9").write_text(at.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _comments(gh) -> list[str]:  # noqa: F811
+    return [line for line in (gh / "log").read_text().splitlines() if line.startswith("pr comment")]
 
 
 @pytest.fixture(autouse=True)
@@ -41,13 +68,17 @@ def _again(landing) -> list[str]:
     return [s["detail"].split(":")[0] for s in landing.steps if s["step"] == "again"]
 
 
+def _tries(*pauses) -> list[str]:
+    """The ``again`` steps once their pauses are over."""
+    return [f"waited {pause} s, try {n} of 6 has begun" for n, pause in enumerate(pauses, 2)]
+
+
 def test_the_first_fetches_get_no_answer_and_a_later_one_does(one, gh, clock):  # noqa: F811
     """29 December, landings 153 to 156: one landing, one Merge, and the tab says what it waited for."""
     _answers(gh, "DEM-1", (4, SLOW), (4, SLOW), (4, SLOW))
     landing = _land(one)
     assert (landing.status, landing.error, landing.merged) == ("done", "", ["o/web#9", "o/app#11"]), landing.error
-    assert _again(landing) == ["asking again in 15 s, try 2 of 6", "asking again in 30 s, try 3 of 6",
-                               "asking again in 60 s, try 4 of 6"]
+    assert _again(landing) == _tries(15, 30, 60)
     assert all(s["ok"] and NO in s["detail"] for s in landing.steps if s["step"] == "again")
     assert "run it again" not in " ".join(s["detail"] for s in landing.steps)  # nobody has to: the landing does
     assert clock.at - 1000 == 105 and len(_merge_calls(gh)) == 4 and Landing.objects.count() == 1
@@ -63,22 +94,80 @@ def test_every_call_has_its_own_entry_and_the_same_name(one, gh):  # noqa: F811
     assert landings.holder(landing).startswith(f"landing {landing.pk} (")
 
 
-def test_github_never_answers(one, gh, clock):  # noqa: F811
-    _answers(gh, "DEM-1", *[(4, SLOW)] * 9)
+# What was done before GitHub fell silent: what the first call printed, what every step says of it from then on, and how the
+# landing ends when the issue can be read at last, and when it can't. "NO" is the reason of the last call.
+SILENCE = f"fetch failed: {NO} (asked 6 times)"
+LEFT = "whether anything is left isn't known: conflicts unknown for app: fetch failed"
+THEN_SILENCE = {
+    "nothing begun": (
+        SLOW, {}, "So far this landing has merged nothing",
+        f"not merged: {SILENCE}; this landing merged nothing; still open: o/web#9, o/app#11",
+        f"not merged: {SILENCE}; this landing merged nothing"),
+    "merged one": (
+        PARTLY, {"web": "MERGED"}, "So far: o/web#9 merged",
+        f"partly merged: o/web#9 merged; still open: o/app#11. It stopped on: {SILENCE}",
+        f"partly merged: o/web#9 merged; {LEFT}. It stopped on: {SILENCE}"),
+    "asked, no answer": (
+        ASKED, {}, f"So far: {WAITED}",
+        f"not known to have merged: {WAITED}; still open: o/app#11. It stopped on: {SILENCE}",
+        f"not known to have merged: {WAITED}; {LEFT}. It stopped on: {SILENCE}"),
+    "merged one, the lander's push not answered": (
+        LANDER, {"web": "MERGED"}, "So far: o/web#9 merged; the lander's commit 89abcdef0123 pushed, no answer from GitHub",
+        "partly merged: o/web#9 merged; the lander's commit 89abcdef0123 pushed, no answer from GitHub; still open: o/app#11. "
+        f"It stopped on: {SILENCE}",
+        f"partly merged: o/web#9 merged; the lander's commit 89abcdef0123 pushed, no answer from GitHub; {LEFT}. "
+        f"It stopped on: {SILENCE}"),
+}
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("case", THEN_SILENCE)
+def test_then_silence_every_step_and_the_ending_say_what_is_known(one, gh, clock, case, readable):  # noqa: F811
+    """The second call and the ones after it know nothing of the first ("this call merged nothing"): the landing does."""
+    first, states, known, ends, unread = THEN_SILENCE[case]
+    _now(gh, **states)
+    _answers(gh, "DEM-1", (4, first), *[(4, SLOW)] * 9)
+    if not readable:
+        (gh / "unknown-DEM-1").touch()
+        (gh / "prs-DEM-1.json").write_text("[]")
     landing = _land(one)
-    assert landing.status == "failed" and landing.merged == [] and len(_merge_calls(gh)) == 6
-    assert landing.error == f"not merged: fetch failed: {NO}: nothing done, run it again (asked 6 times)"
-    assert clock.at - 1000 == 15 + 30 + 60 + 120 + 240 and len(_again(landing)) == 5
+    assert landing.status == "failed" and len(_merge_calls(gh)) == 6
+    assert landing.merged == (["o/web#9"] if states else [])
+    assert landing.error == (ends if readable else unread)
+    again = [s["detail"] for s in landing.steps if s["step"] == "again"]
+    assert len(again) == 5 and all(said.endswith(f". {known}") for said in again)
+    assert again[1:] == [f"{turn}: fetch failed: {NO}. {known}" for turn in _tries(15, 30, 60, 120, 240)[1:]]
+    said = " ".join([landing.error, *(s["detail"] for s in landing.steps)])
+    assert "nothing done" not in said and "run it again" not in said
+    assert "merged nothing" not in said or case == "nothing begun"
+    assert clock.at - 1000 == 15 + 30 + 60 + 120 + 240
 
 
-def test_github_never_answers_once_a_member_has_merged(one, gh):  # noqa: F811
+def test_a_member_merged_and_the_workspaces_merge_not_answered_names_both(one, gh):  # noqa: F811
     _now(gh, web="MERGED")
-    slow = f"key=DEM-1\nerror=fetch failed: {NO}: nothing done, run it again\n"
-    _answers(gh, "DEM-1", (4, f"key=DEM-1\n{WEB}error={NO}: o/web#9 merged, the rest isn't known\n"), *[(4, slow)] * 9)
+    asked = ASKED.replace("o/web#9", "o/app#11").replace("(o/web)", "(o/app)")
+    _answers(gh, "DEM-1", (4, PARTLY), (4, asked), *[(4, SLOW)] * 9)
     landing = _land(one)
-    assert landing.status == "failed" and landing.merged == ["o/web#9"] and len(_merge_calls(gh)) == 6
-    assert landing.error.startswith("partly merged: o/web#9 merged; still open: o/app#11. It stopped on: ")
-    assert landing.error.endswith("(asked 6 times)") and not landing.error.startswith(LIES[0])
+    assert landing.error == ("partly merged: o/web#9 merged; the merge of o/app#11 asked for, no answer from GitHub: it may "
+                             f"still go through. It stopped on: {SILENCE}")
+
+
+def test_a_pause_says_when_it_goes_on_and_then_that_the_next_try_has_begun(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, SLOW))
+    seen, sleep, landing = [], clock.sleep, queue_landing(one, by="s")
+
+    def later(seconds):
+        sleep(seconds)
+        seen.append(Landing.objects.get(pk=landing.pk).steps[-1])
+    clock.sleep = later
+    asked = timezone.now()
+    run_landing(landing.pk)
+    landing.refresh_from_db()
+    rest = f"try 2 of 6: fetch failed: {NO}. So far this landing has merged nothing"
+    assert {s["detail"] for s in seen} == {f"asking again in 15 s, {rest}"}
+    assert timedelta(seconds=14) < datetime.fromisoformat(seen[0]["next_at"]) - asked < timedelta(seconds=60)
+    [step] = [s for s in landing.steps if s["step"] == "again"]
+    assert step["detail"] == f"waited 15 s, {rest.replace(':', ' has begun:', 1)}" and step["next_at"] == seen[0]["next_at"]
 
 
 def test_an_answered_call_starts_the_pauses_anew(one, gh, settings, clock):  # noqa: F811
@@ -87,7 +176,7 @@ def test_an_answered_call_starts_the_pauses_anew(one, gh, settings, clock):  # n
     _answers(gh, "DEM-1", *[(4, SLOW)] * 4, (1, pending), *[(4, SLOW)] * 5)
     landing = _land(one)
     assert landing.status == "done", landing.error
-    assert _again(landing)[4] == "asking again in 15 s, try 2 of 6" and len(_again(landing)) == 9
+    assert _again(landing) == _tries(15, 30, 60, 120) + _tries(15, 30, 60, 120, 240)
 
 
 @pytest.mark.parametrize("code, out", [
@@ -115,7 +204,7 @@ def test_a_check_turns_red_between_two_tries(one, gh):  # noqa: F811
 
 def test_a_head_moves_between_two_tries_and_what_merged_is_named(one, gh):  # noqa: F811
     _now(gh, web="MERGED")
-    _answers(gh, "DEM-1", (4, f"key=DEM-1\n{WEB}error={NO}: o/web#9 merged, the rest isn't known\n"),
+    _answers(gh, "DEM-1", (4, PARTLY),
              (1, "key=DEM-1\nerror=DEM-1: no jsw/review success covers o/app#11's head cccccccccccc: review it first\n"))
     landing = _land(one)
     assert landing.merged == ["o/web#9"] and landing.error == (
@@ -153,19 +242,24 @@ def test_a_late_merge_is_the_landings_even_when_a_later_call_is_refused(one, gh)
         "partly merged: o/web#9 merged; still open: o/app#11. It stopped on: DEM-1: CI is red on app#11 (ci.yml)")
 
 
-def test_a_late_merge_that_shows_only_at_the_end_is_named(one, gh):  # noqa: F811
-    """GitHub can't be asked about it while the landing runs; the read at its end can, and it counts from the call that
+def test_a_late_merge_that_shows_only_at_the_end_is_named(one, gh, monkeypatch):  # noqa: F811
+    """GitHub can't be asked about it while the landing runs; the read at its end can, and it counts from the first call that
     asked for it, not from the last one."""
     (gh / "merged-at-o_web-9").write_text("fail")
+    made, first = landings.merge_entry, timezone.now()
+
+    def entry(*args):  # each call five minutes after the one before, as the row says it
+        row = made(*args)
+        row.created = first + timedelta(minutes=5 * (row.landing.entries.count() - 1))
+        return row
+    monkeypatch.setattr(landings, "merge_entry", entry)
     _answers(gh, "DEM-1", *[(4, ASKED)] * 6)
     landing = queue_landing(one, by="s")
     real = landings.outcome
 
     def outcome(row, progress):
         _now(gh, web="MERGED")
-        first = row.entries.order_by("created").first().created
         (gh / "merged-at-o_web-9").write_text((first + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        row.entries.exclude(pk=row.entries.order_by("created").first().pk).update(created=first + timedelta(minutes=5))
         return real(row, progress)
     landings.outcome = outcome
     try:
@@ -181,7 +275,68 @@ def test_a_pr_merged_before_the_call_that_asked_is_not_the_landings(one, gh):  #
     (gh / "merged-at-o_web-9").write_text((timezone.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     _answers(gh, "DEM-1", (4, ASKED), (1, "key=DEM-1\nerror=refused\n"))
     landing = _land(one)
-    assert landing.merged == [] and "o/web#9 had merged before it" in landing.error
+    assert landing.merged == [] and landing.error == "not merged: refused (o/web#9 had merged before it by bot)"
+
+
+# --- somebody else's merge --------------------------------------------------------------------------------------------
+
+
+def test_a_merge_by_hand_on_another_commit_is_told_as_whose_it_is(one, gh, clock):  # noqa: F811
+    """The landing asked for one commit and got no answer; meanwhile a person pushed another and merged it. It goes on with
+    the rest, as after any member merged by hand, and never counts that merge as its own."""
+    _answers(gh, "DEM-1", (4, ASKED), (4, SLOW))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _merged_by_hand(gh)
+    clock.sleep = later
+    landing = _land(one)
+    assert (landing.status, landing.error, landing.merged) == ("done", "", ["o/app#11"])
+    assert [s["detail"] for s in landing.steps if s["step"] == "merge" and "o/web#9" in s["detail"]] == [BY_HAND]
+    assert [s["detail"] for s in landing.steps if s["step"] == "again"][1].endswith(f". So far: {BY_HAND}")
+    assert {t["repo"] for t in landing.tips} == {"."}
+
+
+def test_a_merge_by_hand_that_shows_only_at_the_end_is_not_the_landings(one, gh, monkeypatch):  # noqa: F811
+    (gh / "merged-at-o_web-9").write_text("fail")
+    _answers(gh, "DEM-1", *[(4, ASKED)] * 6)
+    real = landings.outcome
+
+    def outcome(row, progress):
+        _merged_by_hand(gh, at=timezone.now())
+        return real(row, progress)
+    monkeypatch.setattr(landings, "outcome", outcome)
+    landing = _land(one)
+    assert landing.merged == [] and BY_HAND in landing.error and landing.error.endswith("; still open: o/app#11")
+    assert landing.error.startswith("not merged: ") and "this landing merged nothing" in landing.error
+
+
+def test_a_merge_by_hand_while_the_calls_got_no_answer_is_not_the_landings(one, gh):  # noqa: F811
+    """No call asked for a merge: a pull request that has merged since isn't this landing's, whenever that was."""
+    _merged_by_hand(gh, head="a" * 40)
+    _answers(gh, "DEM-1", *[(4, SLOW)] * 6)
+    landing = _land(one)
+    assert landing.merged == [] and landing.error == (
+        f"not merged: {SILENCE}; this landing merged nothing; o/web#9 has merged, not by this landing; still open: o/app#11")
+
+
+def test_the_landings_own_merge_is_known_by_either_commit_it_asked_for(one, gh):  # noqa: F811
+    """The head moved between two calls and was approved again: the second asked for the new commit, and that one merged."""
+    (gh / "merged-at-o_web-9").write_text("fail")
+    _answers(gh, "DEM-1", (4, ASKED), (4, ASKED.replace(HEAD, "c" * 12)), (1, "key=DEM-1\nerror=refused\n"))
+    landing, real = queue_landing(one, by="s"), landings.outcome
+
+    def outcome(row, progress):
+        _merged_by_hand(gh, head="c" * 40, by="bot", at=timezone.now())
+        return real(row, progress)
+    landings.outcome = outcome
+    try:
+        run_landing(landing.pk)
+    finally:
+        landings.outcome = real
+    landing.refresh_from_db()
+    assert landing.merged == ["o/web#9"] and landing.error.startswith("partly merged: o/web#9 merged; still open: o/app#11.")
 
 
 # --- a merge by policy ----------------------------------------------------------------------------------------------
@@ -218,7 +373,7 @@ def test_the_policys_own_read_is_asked_again_too(by_policy, gh, clock):  # noqa:
     run_landing(by_policy.pk)
     by_policy.refresh_from_db()
     assert by_policy.status == "done", by_policy.error
-    assert _again(by_policy) == ["asking again in 15 s, try 2 of 6", "asking again in 30 s, try 3 of 6"]
+    assert _again(by_policy) == _tries(15, 30)
     assert len(_merge_calls(gh)) == 1
 
 
@@ -228,7 +383,7 @@ def test_the_policys_own_read_never_answered(by_policy, gh):  # noqa: F811
     by_policy.refresh_from_db()
     assert by_policy.status == "failed" and _merge_calls(gh) == []
     assert by_policy.error == ("not merged: repos.sh next reads unknown (GitHub: no answer from GitHub in 30 s (o/app)), so "
-                               "not every open head is known (asked 6 times)")
+                               "not every open head is known (asked 6 times); this landing merged nothing; still open: o/app#11")
 
 
 def test_a_policys_read_that_answers_never_starts_the_merge_calls_pauses_anew(by_policy, gh):  # noqa: F811
@@ -271,6 +426,43 @@ def test_a_policy_landing_knows_its_own_landers_commit_pushed_unanswered(by_poli
     assert by_policy.status == "done", by_policy.error
     assert by_policy.merged == ["acme/app#11", "o/app#11"] and len(_merge_calls(gh)) == 2
     assert any(s["step"] == "land" and lander in s["detail"] for s in by_policy.steps)
+
+
+def _asked_root(head=HEAD) -> str:
+    return ASKED.replace(f"o/web#9 {HEAD}", f"o/app#11 {head}").replace("o/web#9", "o/app#11").replace("(o/web)", "(o/app)")
+
+
+def test_a_merge_by_policy_that_came_late_gets_its_record_once(by_policy, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, _asked_root()))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _now(gh, root="MERGED")
+    clock.sleep = later
+    run_landing(by_policy.pk)
+    by_policy.refresh_from_db()
+    assert (by_policy.status, by_policy.merged) == ("done", ["o/app#11"]), by_policy.error
+    [record] = _comments(gh)
+    assert record.startswith(f"pr comment 11 -R o/app --body {by_policy.policy['summary']} (landing {by_policy.pk}")
+
+
+def test_a_merge_by_hand_on_another_commit_gets_no_record_of_an_approval(by_policy, gh, clock):  # noqa: F811
+    """"APPROVED at aaaaaaa" would be a public word about a commit that isn't the one merged."""
+    _answers(gh, "DEM-1", (4, _asked_root()))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _now(gh, root="MERGED")
+        (gh / "merged-head-o_app-11").write_text("f" * 40)
+        (gh / "merged-by-o_app-11").write_text("ada")
+    clock.sleep = later
+    run_landing(by_policy.pk)
+    by_policy.refresh_from_db()
+    assert (by_policy.status, by_policy.merged) == ("done", []), by_policy.error  # the set has merged: by hand
+    assert _comments(gh) == []
+    assert any(s["detail"].startswith(f"o/app#11 was merged by ada on {'f' * 12}, not by this landing") for s in by_policy.steps)
 
 
 # --- two landings, a restart ------------------------------------------------------------------------------------------
@@ -328,7 +520,7 @@ def test_the_app_restarts_during_a_pause(one, gh):  # noqa: F811
     """The landing ends as lost: it reads what merged, the merge an earlier call of it asked for included, and doesn't go
     on by itself."""
     _now(gh, web="MERGED")
-    asked = [{"slug": "o/web", "number": 9, "since": (timezone.now() - timedelta(minutes=2)).isoformat()}]
+    asked = [{"slug": "o/web", "number": 9, "commit": HEAD, "since": (timezone.now() - timedelta(minutes=2)).isoformat()}]
     (gh / "merged-at-o_web-9").write_text((timezone.now() - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     real = landings.lost_end
 
@@ -346,6 +538,26 @@ def test_the_app_restarts_during_a_pause(one, gh):  # noqa: F811
     assert _merge_calls(gh) == [] and Landing.objects.count() == 1
 
 
+def test_the_app_restarts_during_a_pause_and_a_person_merged_another_commit(one, gh, monkeypatch):  # noqa: F811
+    asked = [{"slug": "o/web", "number": 9, "commit": HEAD, "since": (timezone.now() - timedelta(minutes=2)).isoformat()}]
+    _merged_by_hand(gh, at=timezone.now() - timedelta(minutes=1))
+    landing = _lost_in_its_merge(one, monkeypatch, steps=[{"step": "again", "ok": True, "detail": "asking again in 15 s",
+                                                           "at": "", "unanswered": asked}])
+    assert landing.merged == [] and landing.error.startswith("lost: ") and landing.error.endswith(f"; {BY_HAND}")
+
+
+def test_the_landings_name_has_its_app_and_its_computer(one, monkeypatch):  # noqa: F811
+    """A lock under this very name is taken over at once: the same number in another app, or on another computer, is
+    another landing's."""
+    landing, names = queue_landing(one, by="s"), set()
+    for url, host in (("http://a:8590", "pc1"), ("http://b:8590", "pc1"), ("http://a:8590", "pc2")):
+        monkeypatch.setattr("core.jobs.app_url", lambda url=url: url)
+        monkeypatch.setattr(landings.socket, "gethostname", lambda host=host: host)
+        assert landings.holder(landing) == f"landing {landing.pk} ({url}, {host})"
+        names.add(landings.holder(landing))
+    assert len(names) == 3
+
+
 def test_what_a_pause_waits_for_is_kept_for_a_restart(one, gh, clock):  # noqa: F811
     _answers(gh, "DEM-1", (4, ASKED))
     seen, sleep = [], clock.sleep
@@ -358,7 +570,7 @@ def test_what_a_pause_waits_for_is_kept_for_a_restart(one, gh, clock):  # noqa: 
     (gh / "merged-at-o_web-9").write_text("")
     run_landing(landing.pk)
     [asked] = seen[0]["unanswered"]
-    assert (seen[0]["step"], asked["slug"], asked["number"]) == ("again", "o/web", 9)
+    assert (seen[0]["step"], asked["slug"], asked["number"], asked["commit"]) == ("again", "o/web", 9, HEAD)
     assert asked["since"] == landing.entries.order_by("created").first().created.isoformat()
 
 

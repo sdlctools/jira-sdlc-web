@@ -709,14 +709,20 @@ describe("the Instances tab", () => {
       expect(screen.getByTestId("instance-CTA-1-merge-landing-steps")).toHaveTextContent("merge: o/web#5 merged into development");
     });
 
-    it("says that a running landing waits for an answer from GitHub, when it asks again, and which try it is", async () => {
+    it("says that a running landing waits for an answer, at what time it asks again, which try it is, and what is known", async () => {
       setUp(false, withRow({ last_review: approved, last_landing: landing({
         status: "running", finished: null,
-        steps: [{ step: "again", ok: true, detail: "asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web): nothing done", at: "" }],
+        steps: [{
+          step: "again", ok: true, at: "2026-12-31T09:00:00Z", next_at: "2026-12-31T09:00:15Z",
+          detail: "asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged",
+        }],
       }) }));
       renderApp("/projects/cta/instances");
       const steps = await screen.findByTestId("instance-CTA-1-merge-landing-steps");
-      expect(steps).toHaveTextContent(/^waiting for an answer from GitHub: asking again in 15 s, try 2 of 6: .*\(o\/web\): nothing done$/);
+      // By the reader's own clock, whatever its zone: the same instant as this machine writes it
+      const time = new Intl.DateTimeFormat("en", { timeStyle: "medium" }).format(new Date("2026-12-31T09:00:15Z"));
+      expect(steps).toHaveTextContent(`waiting for an answer: asking again in 15 s, try 2 of 6: fetch failed: no answer from GitHub in 30 s (o/web). So far: o/web#9 merged (at ${time})`);
+      expect(screen.getByTestId("instance-CTA-1-merge-landing-line")).toHaveTextContent(`So far: o/web#9 merged (at ${time})`);
     });
 
     it("shows a landing whose pull requests all merged as landed, with what failed after it", async () => {
