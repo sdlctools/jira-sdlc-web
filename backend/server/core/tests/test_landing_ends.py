@@ -173,8 +173,8 @@ def test_a_merge_asked_for_and_nothing_readable_names_it(one, gh):  # noqa: F811
                               "run it again\n"))
     landing = _land(one)
     assert landing.status == "failed" and landing.error.startswith(
-        "not known to have merged: the merge of o/app#11 asked for, no answer from GitHub: it may still go through; whether "
-        "anything is left isn't known: ")
+        "not known to have merged: the merge of o/app#11 asked for, not confirmed by GitHub yet: it may still go through; "
+        "whether anything is left isn't known: ")
     assert not any(lie in landing.error for lie in LIES)
 
 
@@ -334,7 +334,7 @@ def test_a_pr_merged_by_hand_earlier_is_not_the_landings(one, gh, monkeypatch): 
     _killed(monkeypatch, "")
     landing = _land(one)
     assert (landing.status, landing.merged, landing.tips) == ("failed", [], [])
-    assert landing.error == "not merged: repos.sh merge timed out after 15 min (o/web#9 had merged before it by bot)"
+    assert landing.error == "not merged: repos.sh merge timed out after 15 min (o/web#9 was merged by bot earlier, not by this landing)"
     # and with the root's merged by the call itself, only that one is the landing's
     real = landings.land
 

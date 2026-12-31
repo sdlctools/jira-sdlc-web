@@ -551,8 +551,9 @@ class _Progress:
         return {"unanswered": rows} if rows else {}
 
     def asked(self) -> str:
-        """What was asked for and not answered, in words ("" for nothing)."""
-        said = [f"the merge of {', '.join(self.late)} asked for, no answer from GitHub: it may still go through"] if self.late else []
+        """What was asked for and not answered, in words ("" for nothing). Of a merge only that GitHub hasn't confirmed it: its
+        call may have been answered, and the read after it not (contracts/repos-merge.txt, ``unanswered=merge``)."""
+        said = [f"the merge of {', '.join(self.late)} asked for, not confirmed by GitHub yet: it may still go through"] if self.late else []
         if self.landers and not list(self.landers.values())[-1]:
             said.append(f"the lander's commit {list(self.landers)[-1]} pushed, no answer from GitHub")
         return "; ".join(said)
@@ -630,22 +631,26 @@ def merge_cwd(landing: Landing) -> str:
 
 def comment_policy(landing: Landing, merged: list[dict], progress: _Progress) -> None:
     """A merge by policy says on each PR it merged who asked and what was checked (JSW-44), with the approved commit of that PR
-    alone (JSW-179): another PR of the set may have been merged by somebody else, on a commit nobody approved. The PR has
-    merged: a comment that couldn't be posted is said, never a failed landing."""
+    alone (JSW-179): another PR of the set may have been merged by somebody else, on a commit nobody approved. On a PR the
+    policy didn't list (the landing PR its lander opened later): the approved commits of the PRs this landing merged itself, or
+    none, never the whole set's (``policy["summary"]``). The PR has merged: a comment that couldn't be posted is said, never a
+    failed landing."""
     from .merge_policy import summary
 
     if not landing.policy.get("summary"):
         return
-    approved = {(pr.get("slug"), pr.get("number")): pr.get("head") for pr in landing.policy.get("prs") or []}
+    listed = {f"{pr['slug']}#{pr['number']}": pr for pr in landing.policy.get("prs") or []}
     for row in merged:
         if row["number"] is None:
             continue
-        head = approved.get((row["slug"], row["number"]))
-        said = summary({**landing.policy, "heads": [head[:7]]}) if head else landing.policy["summary"]
+        ref = f"{row['slug']}#{row['number']}"
+        own = [listed[ref]] if ref in listed else [pr for name, pr in listed.items() if name in progress.merged]
+        later = {f"{pr['slug']}#{pr['number']}" for pr in landing.policy.get("after_land") or []}  # not green yet when checked
+        green = sum(f"{pr['slug']}#{pr['number']}" not in later for pr in own)
+        said = summary({**landing.policy, "prs": own, "heads": None, "checks_green": green})
         body = f"{said} (landing {landing.pk}, jira-sdlc-web)"
         code, out, err = gh(landing.project, "pr", "comment", str(row["number"]), "-R", row["slug"], "--body", body)
-        progress.step("comment", f"{row['slug']}#{row['number']}: "
-                                 f"{'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
+        progress.step("comment", f"{ref}: {'the record posted' if code == 0 else _said(code, out, err)}", ok=code == 0)
 
 
 def _parents(cwd: str, sha: str) -> list[str] | None:
@@ -818,7 +823,7 @@ def late_merges(landing: Landing, progress: _Progress) -> list[dict]:
         slug, number = asked[0]["slug"], asked[0]["number"]
         found.append({"repo": _repo_of(landing, slug), "slug": slug, "number": number, "commit": ""})
         progress.merged.append(ref)
-        progress.step("merge", f"{ref} merged (GitHub's answer didn't come in time)")
+        progress.step("merge", f"{ref} merged (GitHub confirmed it late)")
     progress.rows.extend(found)
     return found
 
@@ -858,7 +863,7 @@ def _by_other(ref: str, by: str, head: str, asked: str = "") -> str:
 
 
 def _before(ref: str, merge: dict) -> str:
-    return f"{ref} had merged before it{f' by {merge["by"]}' if merge['by'] else ''}"
+    return f"{ref} was merged{f' by {merge["by"]}' if merge['by'] else ''} earlier, not by this landing"
 
 
 def _commits(asked: list[dict]) -> str:

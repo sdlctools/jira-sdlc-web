@@ -16,6 +16,7 @@ from core import grants, liveness, merge_policy
 from core import landing as landings
 from core.landing import LandingRefused, parse_merge, queue_landing, run_landing
 from core.models import Event, Landing
+from core.tests.stack_doc import record_branches
 from core.tests.test_contracts import cases
 from core.tests.test_instances import home, staff  # noqa: F401 - fixtures
 from core.tests.test_landing import (  # noqa: F401 - fixtures
@@ -41,7 +42,7 @@ def _printed(name: str) -> str:
 HEAD = "a" * 12  # every PR's here, 12 hex, as the plugin names one
 SLOW, ASKED = _printed("merge-unread"), _printed("merge-unanswered")
 PARTLY, LANDER = _printed("merge-partly-unknown"), _printed("merge-landed-unanswered")
-WAITED = "the merge of o/web#9 asked for, no answer from GitHub: it may still go through"
+WAITED = "the merge of o/web#9 asked for, not confirmed by GitHub yet: it may still go through"
 BY_HAND = f"o/web#9 was merged by ada on {'f' * 12}, not by this landing, which had asked for {HEAD}"
 WITHOUT = "this landing merged nothing: the set has merged without it"
 
@@ -149,8 +150,8 @@ def test_a_member_merged_and_the_workspaces_merge_not_answered_names_both(one, g
     asked = ASKED.replace("o/web#9", "o/app#11").replace("(o/web)", "(o/app)")
     _answers(gh, "DEM-1", (4, PARTLY), (4, asked), *[(4, SLOW)] * 9)
     landing = _land(one)
-    assert landing.error == ("partly merged: o/web#9 merged; the merge of o/app#11 asked for, no answer from GitHub: it may "
-                             f"still go through. It stopped on: {SILENCE}")
+    assert landing.error == ("partly merged: o/web#9 merged; the merge of o/app#11 asked for, not confirmed by GitHub yet: "
+                             f"it may still go through. It stopped on: {SILENCE}")
 
 
 def test_a_long_reason_never_cuts_off_what_is_known(one, gh):  # noqa: F811
@@ -233,8 +234,29 @@ def test_a_merge_that_went_through_unanswered_is_told_once_and_not_made_again(on
     assert (landing.status, landing.error) == ("done", "")
     assert sorted(landing.merged) == ["o/app#11", "o/web#9"]
     assert [s["detail"] for s in landing.steps if s["step"] == "merge" and "o/web#9" in s["detail"]] == [
-        "o/web#9 merged (GitHub's answer didn't come in time)"]
+        "o/web#9 merged (GitHub confirmed it late)"]
     assert {t["repo"] for t in landing.tips} == {"web", "."}  # its base moved too
+
+
+@pytest.mark.parametrize("reason", [
+    "the merge call ended well, and whether it went through can't be read (fatal: injected)",
+    "GitHub is merging it already (GraphQL: Merge already in progress (mergePullRequest)), and GitHub doesn't show it as merged: "
+    "it may still go through"])
+def test_a_merge_github_did_answer_is_not_confirmed_yet_never_no_answer(one, gh, clock, reason):  # noqa: F811
+    """merge.sh's own words (mg_merge_one): only the read after the call failed, or an earlier merge is still under way."""
+    _answers(gh, "DEM-1", (4, f"key=DEM-1\nunanswered=merge o/web#9 {HEAD}\nerror=o/web#9: {reason}, run it again\n"),
+             (0, f"key=DEM-1\n{ROOT}landed=-\nstate=merged\n"))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _now(gh, web="MERGED")
+    clock.sleep = later
+    landing = _land(one)
+    assert (landing.status, sorted(landing.merged)) == ("done", ["o/app#11", "o/web#9"]), landing.error
+    said = [s["detail"] for s in landing.steps]
+    assert any(detail.endswith(f". So far: {WAITED}") for detail in said) and "o/web#9 merged (GitHub confirmed it late)" in said
+    assert "no answer" not in " ".join(said) and "didn't come" not in " ".join(said)
 
 
 def test_a_merge_that_did_not_go_through_is_made_by_the_next_call(one, gh):  # noqa: F811
@@ -285,7 +307,7 @@ def test_a_pr_merged_before_the_call_that_asked_is_not_the_landings(one, gh):  #
     (gh / "merged-at-o_web-9").write_text((timezone.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     _answers(gh, "DEM-1", (4, ASKED), (1, "key=DEM-1\nerror=refused\n"))
     landing = _land(one)
-    assert landing.merged == [] and landing.error == "not merged: refused (o/web#9 had merged before it by bot)"
+    assert landing.merged == [] and landing.error == "not merged: refused (o/web#9 was merged by bot earlier, not by this landing)"
 
 
 # --- somebody else's merge --------------------------------------------------------------------------------------------
@@ -590,6 +612,76 @@ def test_the_record_names_the_approved_commit_of_its_own_pull_request_alone(by_p
     assert (by_policy.status, by_policy.merged) == ("done", ["o/app#11"]), by_policy.error
     [record] = _comments(gh)
     assert record.startswith("pr comment 11 -R o/app ") and f"APPROVED at `{'a' * 7}`" in record and "e" * 7 not in record
+
+
+def _approved_at(gh, slug: str, n: int, head: str):  # noqa: F811
+    """That PR's head, with the approval _ready recorded."""
+    (gh / f"head-{slug.replace('/', '_')}-{n}").write_text(head)
+    (gh / f"review-{(head * 4)[:40]}.json").write_text((gh / f"review-{'a' * 40}.json").read_text())
+
+
+@pytest.fixture
+def members(project, gh, clock):  # noqa: F811
+    """Queues DEM-1's landing by policy with only these member PRs open, no workspace PR yet, and runs it: while it waits, a
+    person pushes ffffffffffff to o/web#9 and merges it; then the landing merges the rest, the landing PR its lander opened
+    last. ``({PR: its record}, the landing)``."""
+    def run(*rest, value="approved"):
+        _ready(project, gh)
+        _policy(project, value)
+        prs = [{**_pr("web", 9, "o/web"), "ci": "green"}, *({**_pr(repo, n, slug), "ci": "green"} for repo, n, slug, _ in rest)]
+        for pr in prs:
+            record_branches(os.path.join(project.repo_path, pr["repo"]))
+        (gh / "state.json").unlink()
+        _prs(gh, "DEM-1", *prs)
+        for _, n, slug, head in rest:
+            _approved_at(gh, slug, n, head)
+        landing = Landing.objects.get(pk=_agent().post(URL, {}, format="json").json()["id"])
+        assert "o/app" not in {pr["slug"] for pr in landing.policy["prs"]}
+        merged = "".join(f"merged={repo} {slug}#{n} {'d' * 12}\n" for repo, n, slug, _ in rest)
+        _answers(gh, "DEM-1", (4, SLOW), (0, f"key=DEM-1\n{merged}{ROOT}landed={'c' * 12}\nstate=merged\n"))
+        sleep = clock.sleep
+
+        def later(seconds):
+            sleep(seconds)
+            _prs(gh, "DEM-1", *prs, _pr(".", 11), state="MERGED")
+            _merged_by_hand(gh)
+        clock.sleep = later
+        run_landing(landing.pk)
+        landing.refresh_from_db()
+        assert landing.status == "done", landing.error
+        return {line.split(" -R ")[1].split()[0]: line.split(" --body ")[1] for line in _comments(gh)}, landing
+    return run
+
+
+@pytest.mark.parametrize("value", ["approved", "approved-green"])
+def test_the_landing_pr_opened_later_names_no_commit_when_a_person_merged_the_member(members, value):
+    """The third look's own case: the member landed on ffffffffffff, so its approved aaaaaaa is said nowhere, nor its checks."""
+    records, landing = members(value=value)
+    assert landing.merged == ["o/app#11"] and "a" * 7 in landing.policy["summary"]
+    under = "when approved" if value == "approved" else "when approved and green"
+    assert records == {"o/app": f"merged by manager-2 for s under agents {under} (landing {landing.pk}, jira-sdlc-web) token"}
+
+
+def test_the_landing_pr_opened_later_names_what_this_landing_merged_alone(members):
+    """Two members, one merged by the landing and one by a person: one approved commit, one PR's checks."""
+    records, landing = members(("api", 3, "o/api", "e" * 12), value="approved-green")
+    assert landing.merged == ["o/api#3", "o/app#11"] and "a" * 7 in landing.policy["summary"]
+    said = (f"merged by manager-2 for s under agents when approved and green: APPROVED at `{'e' * 7}`, CI green on 1 PR "
+            f"(landing {landing.pk}, jira-sdlc-web) token")
+    assert records == {"o/api": said, "o/app": said}
+
+
+def test_a_record_counts_the_checks_of_the_pull_requests_it_names(by_policy, gh):  # noqa: F811
+    """JSW-178: the workspace's PR, whose own check is judged after the land, says no "CI green on 0 PRs"."""
+    policy = {**by_policy.policy, "policy": "approved-green", "checks_green": 1,
+              "prs": [*by_policy.policy["prs"], {"slug": "o/web", "number": 9, "base": "development", "head": "e" * 12}],
+              "after_land": [{"slug": "o/app", "number": 11, "workflows": ["contracts.yml"]}]}
+    by_policy.policy = {**policy, "summary": merge_policy.summary(policy)}
+    landings.comment_policy(by_policy, [{"slug": "o/web", "number": 9}, {"slug": "o/app", "number": 11}], landings._Progress(by_policy))
+    after = "contracts.yml on o/app#11 judged later, once the members have merged and before o/app#11 does (landing "
+    web, app = [line.split(": ", 1)[1] for line in _comments(gh)]
+    assert web.startswith(f"APPROVED at `{'e' * 7}`, CI green on 1 PR; {after}")
+    assert app.startswith(f"APPROVED at `{'a' * 7}`; {after}")
 
 
 # --- two landings, a restart ------------------------------------------------------------------------------------------

@@ -443,7 +443,8 @@ As built (slices 4 and 6a; [onboarding.md](onboarding.md) §6.1, §6.3):
   Every step says up to which call it has heard them out (`call`), so after a restart `lost_end` knows whether a call was still
   running: in a pause none was, and a merge by hand is somebody else's. Somebody else's merge is said with GitHub's name for who
   it was, is never in the landing's `merged`, gets no record of a policy's approval (a record names the approved commit of its
-  own pull request alone), and the landing goes on as after any member merged by hand. A landing is `done` only when the set has
+  own pull request alone; on the landing pull request that the lander opens later, those of the pull requests this landing
+  merged itself, or none), and the landing goes on as after any member merged by hand. A landing is `done` only when the set has
   merged and some of it is its own: a set that others merged whole ends it `failed`, "this landing merged nothing: the set has
   merged without it", with who merged what. Where the app's account is also a person's own, only the commit and the time tell
   their merges apart;
