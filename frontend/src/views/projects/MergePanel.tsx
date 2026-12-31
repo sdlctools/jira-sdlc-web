@@ -312,8 +312,11 @@ function PrCheck({ pr, testId }: { pr: MergeCheckPr; testId: string }) {
   const { t, i18n } = useTranslation();
   const num = (v: number) => new Intl.NumberFormat(i18n.language).format(v);
   const counts = pr.checks.counts;
+  const later = pr.after_land ?? [];
+  // A red one that only the merge can turn green doesn't hold this merge back: said below, not among the failing ones.
+  const red = pr.checks.failing.filter((c) => c.after_land !== true);
   const checksState: StateBadgeState =
-    counts === null ? "failed" : counts.fail + counts.cancel > 0 ? "failed" : counts.pending > 0 ? "waiting" : counts.pass > 0 ? "done" : "idle";
+    counts === null || red.length > 0 ? "failed" : counts.pending > 0 || later.length > 0 ? "waiting" : counts.pass > 0 ? "done" : "idle";
   const checksLabel =
     counts === null
       ? t("instances.landing.checksUnknown")
@@ -334,9 +337,16 @@ function PrCheck({ pr, testId }: { pr: MergeCheckPr; testId: string }) {
         )}
       </Stack>
       {pr.checks.error !== "" && <InlineAlert severity="warning" testId={`${testId}-checks-error`}><span dir="auto">{pr.checks.error}</span></InlineAlert>}
-      {pr.checks.failing.length > 0 && (
+      {later.length > 0 && (
+        <InlineAlert severity="info" title={t("instances.landing.afterLand")} testId={`${testId}-after-land`}>
+          <span dir="ltr">{later.join(", ")}</span>
+          {" · "}
+          {t("instances.landing.afterLandWhy")}
+        </InlineAlert>
+      )}
+      {red.length > 0 && (
         <InlineAlert severity="error" title={t("instances.landing.redChecks")} testId={`${testId}-red`}>
-          <span dir="ltr">{pr.checks.failing.map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name)).join(", ")}</span>
+          <span dir="ltr">{red.map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name)).join(", ")}</span>
         </InlineAlert>
       )}
       {pr.error !== "" && <InlineAlert severity="warning" testId={`${testId}-error`}><span dir="auto">{pr.error}</span></InlineAlert>}

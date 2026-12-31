@@ -17,6 +17,7 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from django.utils import timezone
@@ -80,7 +81,9 @@ if args[:1] == ["api"] and "/actions/" in args[1]:
     if os.path.exists(os.path.join(d, "actions-error")):
         sys.stderr.write(open(os.path.join(d, "actions-error")).read())
         sys.exit(1)
-    if "head_sha=" in args[1]:
+    if args[1].endswith("/actions/runs?per_page=100"):  # the plain list (contracts/gh.txt): runs-plain.json, else none
+        path, empty = os.path.join(d, "runs-plain.json"), {"total_count": 0, "workflow_runs": []}
+    elif "head_sha=" in args[1]:
         sha = args[1].split("head_sha=")[1].split("&")[0]
         path, empty = os.path.join(d, "runs-" + sha + ".json"), {"total_count": 0, "workflow_runs": []}
     else:
@@ -181,6 +184,9 @@ if sys.argv[1] == "next":  # the machine's read (JSW-92): next-<KEY>.txt, else o
         st, act, why, code = "unknown", ("retry", "-"), "conflicts unknown for app: fetch failed", 4
     print(f"key={key}\nkind=single\nstory=-\nbranch=feature/{key}-x\nbase=development\nstate={st}\naction={act[0]}\n"
           f"who={act[1]}\ncode=-\nfrom=-\nrefresh=at-gates\nbehind=no\nblocked_by=-\nnotice=-\nreason={why}")
+    for p in prs:  # checks= (contracts/repos-next.txt): a PR's `checks`, "<why> <workflow>…"
+        if p.get("checks"):
+            print(f"checks={p['slug']}#{p['n']} {p['checks']}")
     print("repo\tslug\tpr\tstate\tbase\thead\treview\tci")
     for p, s in zip(prs, states):
         head = os.path.join(d, "head-" + p["slug"].replace("/", "_") + "-" + str(p["n"]))  # a push since (a lander's)
@@ -407,6 +413,92 @@ def test_ci_still_running_is_waited_for_by_its_field_then_the_merge_runs_again(p
     assert len([c for c in _merge_calls(gh) if c["argv"][1] == "DEM-2"]) == 2  # red is never waited for
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The landing's own clock: a sleep moves it on by that long, and takes none."""
+    now = SimpleNamespace(at=1000.0, monotonic=lambda: now.at, sleep=lambda s: setattr(now, "at", now.at + s))
+    monkeypatch.setattr(landings, "time", now)
+    return now
+
+
+WAY_ON = ("close the pull request on GitHub and open it again (this starts the check, and the approval stays on the "
+          "commit), then Merge again")
+
+
+@pytest.mark.django_db
+def test_a_check_that_never_starts_is_said_once_after_five_minutes_and_is_the_reason_at_the_end(  # noqa: F811
+        project, gh, settings, clock):
+    """JSW-178 (item 1071): a required check with no run on the head is waited for as before; once that has lasted five
+    minutes on the same head the Landing tab says which, on which commit, and what to do, once; the landing goes on to its
+    end, and if it still hasn't started that is its reason, in place of "no finished CI"."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 1800, 30
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    never = ("key=DEM-1\nci=pending o/app#11 0123456789ab\nunstarted=o/app#11 contracts.yml lint.yml\n"
+             "error=never read\n")
+    _answers(gh, "DEM-1", *[(1, never)] * 61)
+    landing = _land(one)
+    assert landing.status == "failed" and landing.merged == []
+    assert landing.error == ("not merged: o/app#11: contracts.yml, lint.yml still not started on 0123456789ab after "
+                             f"30 min: {WAY_ON}")
+    said = [s for s in landing.steps if s["step"] == "ci" and "not started" in s["detail"]]
+    assert [(s["step"], s["ok"]) for s in said] == [("ci", True)]
+    assert said[0]["detail"] == (f"o/app#11: contracts.yml, lint.yml not started on 0123456789ab after 5 min: {WAY_ON} "
+                                 "if this landing has stopped meanwhile")
+    assert [s["step"] for s in landing.steps] == ["ci", "ci", "merge"]
+    assert 1800 <= clock.at - 1000 < 1900 and len(_merge_calls(gh)) == 61
+
+
+@pytest.mark.django_db
+def test_a_check_that_starts_in_time_or_on_a_new_head_is_never_said_not_started(project, gh, settings, clock):  # noqa: F811
+    """The five minutes are one head's: a check that starts within them, or a head that moved, starts them anew; and what
+    GitHub can't tell yet is no check that never started."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 3600, 60
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+
+    def says(head, unstarted=True):
+        return 1, (f"key=DEM-1\nci=pending o/app#11 {head}\n" + ("unstarted=o/app#11 ci.yml\n" if unstarted else "")
+                   + "error=never read\n")
+    a, b = "0123456789ab", "89abcdef0123"
+    _answers(gh, "DEM-1", *[says(a)] * 4, *[says(a, False)] * 7, *[says(a)] * 4, *[says(b)] * 4)
+    landing = _land(one)
+    assert landing.status == "done", landing.error
+    assert not [s for s in landing.steps if "started" in s["detail"]]
+
+
+@pytest.mark.django_db
+def test_what_github_cant_tell_yet_is_waited_for_within_the_same_wait(project, gh, settings, clock):  # noqa: F811
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 600, 60
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11))
+    untold = "key=DEM-1\nci=pending o/app#11 0123456789ab\nerror=DEM-1: GitHub can't tell yet what o/app#11's CI reads\n"
+    _answers(gh, "DEM-1", *[(1, untold)] * 20)
+    landing = _land(one)
+    assert landing.status == "failed" and landing.merged == []
+    assert landing.error == ("not merged: o/app#11: no finished CI on 0123456789ab after 10 min (DEM-1: GitHub can't tell "
+                             "yet what o/app#11's CI reads)")
+
+
+@pytest.mark.django_db
+def test_red_again_on_the_landers_commit_says_which_merged_and_what_is_red(project, gh, settings, clock):  # noqa: F811
+    """JSW-178: the workspace's check was red before the merge (judged after the land), and is red on the lander's commit
+    too: the members have merged, the workspace's PR hasn't, and the landing says both."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 600, 60
+    record_branches(os.path.join(project.repo_path, "lib"))
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", _pr(".", 11), _pr("lib", 7, "o/lib"))
+    (gh / "state.json").write_text(json.dumps({"o/lib#7": "MERGED", "o/app#11": "OPEN"}))
+    red = ("DEM-1 is merging, its next step the model's (execute): lib#7 merged, their pointers on app#11: merge it last; "
+           "CI is red on app#11 (contracts.yml): fix it first")
+    _answers(gh, "DEM-1", (1, f"key=DEM-1\nmerged=lib o/lib#7 {'c' * 12}\nci=pending o/app#11 eeeeeeeeeeee\n"
+                              "unstarted=o/app#11 contracts.yml\nlanded=eeeeeeeeeeee\nerror=not started\n"),
+             (1, f"key=DEM-1\nerror={red}\n"))
+    landing = _land(one)
+    assert landing.status == "failed" and landing.merged == ["o/lib#7"]
+    assert landing.error == f"partly merged: o/lib#7 merged; still open: o/app#11. It stopped on: {red}"
+
+
 @pytest.mark.django_db
 def test_every_members_base_tip_is_kept_across_the_ci_waits_calls(project, gh, settings):  # noqa: F811
     """Review run 571, finding 3: the members merge on the first call, the landing PR's CI is pending after the
@@ -581,6 +673,53 @@ def test_the_check_before_a_merge_shows_red_checks_sensitive_paths_and_the_size(
     assert merge_check(one)["prs"][0]["checks"] == {
         "error": "CI: actions runs: gh: Resource not accessible by personal access token (HTTP 403)",
         "counts": None, "failing": [], "pending": [], "total": None}
+
+
+@pytest.mark.django_db
+def test_the_merge_check_shows_the_runs_githubs_filtered_list_misses(project, gh):  # noqa: F811
+    """JSW-178 (item 1071): an empty filtered list, whatever count it gives, is looked up in the plain list by the exact
+    commit; what is left open is a pending row by name, never "no checks"."""
+    one, head = _row(project, "DEM-1"), "a" * 40
+    ran = {"id": 9, "workflow_id": 1, "name": "Contracts", "path": ".github/workflows/contracts.yml", "event": "pull_request",
+           "head_sha": head, "run_number": 3, "run_attempt": 1, "status": "completed", "conclusion": "success"}
+    _prs(gh, "DEM-1", _pr(".", 11))
+
+    def checks(count, *plain):
+        (gh / f"runs-{head}.json").write_text(json.dumps({"total_count": count, "workflow_runs": []}))
+        (gh / "runs-plain.json").write_text(json.dumps({"total_count": 900, "workflow_runs": list(plain)}))
+        found = merge_check(one)["prs"][0]["checks"]
+        return found["error"], found["counts"]["pass"], found["counts"]["pending"], found["pending"], found["total"]
+    other = {**ran, "id": 10, "head_sha": "b" * 40, "conclusion": "failure"}
+    for count in (1, 2, 0):  # 25 December's three answers
+        assert checks(count, {**ran, "id": 11, "run_number": 4, "event": "push"}, ran, other) == ("", 2, 0, [], 2)
+    assert checks(2, other) == ("", 0, 1, ["2 runs GitHub counts and doesn't list yet"], 1)
+    assert checks(0, other) == ("", 0, 0, [], 0)  # no gate, no run anywhere: no checks
+    _prs(gh, "DEM-1", {**_pr(".", 11), "ci": "pending", "checks": "unstarted contracts.yml"})
+    assert checks(0, other) == ("", 0, 1, ["contracts.yml: not started yet"], 1)
+    _prs(gh, "DEM-1", {**_pr(".", 11), "ci": "pending", "checks": "untold contracts.yml"})
+    assert checks(1, other) == ("", 0, 1, ["contracts.yml: GitHub can't tell yet"], 1)
+
+
+@pytest.mark.django_db
+def test_the_merge_check_names_what_is_judged_after_the_members_merge(project, gh):  # noqa: F811
+    """JSW-178 (item 406): the workspace's red check that only the merge can turn green is named as such, on the head the
+    machine read; a head that moved since is no longer the one it read."""
+    one = _row(project, "DEM-1")
+    _prs(gh, "DEM-1", {**_pr(".", 11), "ci": "after-land", "checks": "after-land contracts.yml"}, _pr("lib", 7, "o/lib"))
+    (gh / f"runs-{'a' * 40}.json").write_text(json.dumps({"total_count": 2, "workflow_runs": [
+        {"id": 5, "workflow_id": 1, "name": "Contracts", "path": ".github/workflows/contracts.yml", "status": "completed",
+         "conclusion": "failure", "html_url": "https://ci/5"},
+        {"id": 6, "workflow_id": 2, "name": "Nightly", "path": ".github/workflows/nightly.yml", "status": "completed",
+         "conclusion": "failure", "html_url": "https://ci/6"}]}))
+    root, member = merge_check(one)["prs"]
+    assert (root["ci"], root["after_land"]) == ("after-land", ["contracts.yml"])
+    assert root["checks"]["failing"] == [  # another workflow's red is never said to be judged later
+        {"name": "Contracts", "workflow": "Contracts", "link": "https://ci/5", "after_land": True},
+        {"name": "Nightly", "workflow": "Nightly", "link": "https://ci/6"}]
+    assert (member["ci"], member["after_land"]) == ("-", [])
+    (gh / "view-o_app-11.json").write_text(json.dumps({"files": [], "changedFiles": 0, "headRefOid": "b" * 40}))
+    root, _ = merge_check(one)["prs"]
+    assert (root["ci"], root["after_land"]) == ("-", [])
 
 
 @pytest.mark.django_db

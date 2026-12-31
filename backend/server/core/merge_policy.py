@@ -17,7 +17,10 @@ an issue's overriding it either way) says whether it may, and under what conditi
 4. each open PR's base: its repo's base branch, or the issue's parent branch (a sub-task); never its repo's production
    branch, which is always the human's. A repo's two branches are its own ``stack.d/stack.conf``'s (JSW-148,
    ``core.stack_branches``): a repo that records none is refused with the reader's reason, never given a default;
-5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head);
+5. with ``approved-green``, each open PR's CI as the machine reads its declared gate (``ci`` green on each head). One
+   other reading passes (JSW-178): the workspace's own PR reading ``after-land`` while a member PR of the set is open,
+   its only checks not green being those the project declares only the merge can turn green (JST_CI_AFTER_LAND). The
+   landing judges them on the lander's commit, before that PR merges, and the record on the PRs names them;
 6. each open head's ``jsw/review`` approval names a reviewer run the app started for the issue (``records.app_approval``;
    review run 571, the user's decision: a session's or an executor run's approval is the user's Merge to take);
 7. with the issue's QA setting at "QA required" (JSW-51, ``core.qa``): ``qa.merge_refusal``.
@@ -135,6 +138,8 @@ def summary(policy: dict) -> str:
     if policy["policy"] == "approved-green":
         green = policy.get("checks_green") or 0
         checked += f", CI green on {green} PR{'' if green == 1 else 's'}"
+        checked += "".join(f"; {', '.join(pr['workflows'])} on {pr['slug']}#{pr['number']} judged later, once the members "
+                           f"have merged and before {pr['slug']}#{pr['number']} does" for pr in policy.get("after_land") or [])
     if policy.get("qa") == "required":
         checked += ", QA cleared"
     return f"merged by {policy['by']} under {grants.MERGE_LABELS[policy['policy']]}: {checked}"
@@ -145,7 +150,7 @@ def check(instance: Instance, *, by: str) -> dict:
     :class:`MergeRefused` naming the first condition that failed (the module's table). Whether the PRs may merge is the
     machine's (``repos.sh next``, read now, JSW-92): the app adds only the setting, the bases a policy merges into, CI
     under "approved and green", and QA required."""
-    from .machine import read_next
+    from .machine import checks_named, read_next
 
     project, key = instance.project, instance.issue_key
     policy, grant = grants.merge_policy(project, key)
@@ -165,9 +170,14 @@ def check(instance: Instance, *, by: str) -> dict:
              "ci": r["ci"]} for r in answer.get("repos") or [] if r["state"] == "OPEN" and r["pr"] is not None]
     if reason := _base_refusal(project, key, rows):
         raise MergeRefused(f"not merged: {reason}")
+    after_land = []
     if policy == "approved-green":
+        member_open = any(r["repo"] not in ("", ".") for r in rows)
         for r in rows:
-            if r["ci"] != "green":
+            later = checks_named(answer, {**r, "pr": r["number"]}, "after-land")
+            if r["ci"] == "after-land" and r["repo"] in ("", ".") and member_open and later:
+                after_land.append({"slug": r["slug"], "number": r["number"], "workflows": later})
+            elif r["ci"] != "green":
                 said = "no CI gate is declared for it (JST_CI_REQUIRED)" if r["ci"] == "-" else f"its CI reads {r['ci']}"
                 raise MergeRefused(f"not merged: {r['slug']}#{r['number']} on {r['head']}: {said}; under \"when approved "
                                    "and checks are green\" every PR needs its CI green (\"when approved\" is the setting "
@@ -184,7 +194,8 @@ def check(instance: Instance, *, by: str) -> dict:
                  "from": grant.level if grant else "", "review_run": approvals[-1] if approvals else None,
                  "phase": answer.get("state", ""), "prs": [{k: r[k] for k in ("slug", "number", "base", "head")}
                                                            for r in rows],
-                 "heads": heads, "checks_green": len(rows) if policy == "approved-green" else None, "qa": qa_setting}
+                 "heads": heads, "checks_green": len(rows) - len(after_land) if policy == "approved-green" else None,
+                 "after_land": after_land, "qa": qa_setting}
     return {**policy_of, "summary": summary(policy_of)}
 
 

@@ -2103,6 +2103,8 @@ const he: typeof en = {
       files_one: "קובץ {{n}}",
       files_other: "{{n}} קבצים",
       redChecks: "בדיקות שנכשלו",
+      afterLand: "נבדק אחרי שהמאגרים החברים מוזגו",
+      afterLandWhy: "הבדיקה הזו בודקת את ה-commits של המאגרים החברים שה-pull request הזה רושם, ולכן היא רצה שוב אחרי שהם ממוזגים. ה-pull request הזה ממוזג אחרון, רק כשהיא ירוקה.",
       sensitive: "משנה נתיבים רגישים",
       filesPartial: "GitHub הציג {{listed}} מתוך {{total}} הקבצים שלה: ייתכן שנתיב רגיש נמצא בין האחרים.",
       conflicting: "GitHub אומר שהיא מתנגשת עם הבסיס שלה: המיזוג ייכשל עד שהענף יעודכן.",

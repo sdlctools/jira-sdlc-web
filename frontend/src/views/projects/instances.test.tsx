@@ -629,6 +629,29 @@ describe("the Instances tab", () => {
       expect(workspace.requestLanding).toHaveBeenCalledWith("cta", 1);
     });
 
+    it("says which red check is judged once the members have merged, never among the failing ones (JSW-178)", async () => {
+      setUp(true, withRow({ last_review: approved, landing_refusal: "" }));
+      const contracts = { name: "pair", workflow: "Contracts", link: "https://ci/2", after_land: true };
+      const prs = (failing: MergeCheck["prs"][0]["checks"]["failing"]) => [{ ...CHECK.prs[0], after_land: ["contracts.yml"],
+        checks: { error: "", counts: { pass: 0, fail: failing.length, pending: 0, skipping: 0, cancel: 0 }, total: failing.length, failing } }];
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "approved", prs: prs([contracts]) });
+      const { unmount } = renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      const later = await screen.findByTestId("instance-CTA-1-merge-check-pr-11-after-land");
+      expect(later).toHaveTextContent("Judged once the members have merged");
+      expect(later).toHaveTextContent("contracts.yml · It tests the member commits this pull request records");
+      expect(screen.queryByTestId("instance-CTA-1-merge-check-pr-11-red")).not.toBeInTheDocument();
+      expect(screen.getByTestId("instance-CTA-1-merge-check-pr-11-checks")).toHaveTextContent("Checks: 0 passed, 1 failed, 0 pending");
+      await expectNoAxeViolations(screen.getByTestId("instance-CTA-1-merge"));
+      unmount();
+
+      // Another red one beside it is still a failing check.
+      vi.mocked(workspace.getMergeCheck).mockResolvedValue({ ...CHECK, phase: "in-progress", prs: prs([contracts, CHECK.prs[0].checks.failing[0]]) });
+      renderApp("/projects/cta/instances");
+      await userEvent.click(await screen.findByTestId("instance-CTA-1-summary"));
+      expect(await screen.findByTestId("instance-CTA-1-merge-check-pr-11-red")).toHaveTextContent(/^Failing checksci \/ tests$/);
+    });
+
     it("doesn't offer Merge on an issue merged by hand, once the check's machine read says merged (JSW-25)", async () => {
       const machine = { state: "merged", known: "merged", reason: "PR merged", read_at: "2026-11-27T16:00:00Z", error: "", merged: true };
       // The row as the server gives it before the machine read merged: approved, Merge offered.
