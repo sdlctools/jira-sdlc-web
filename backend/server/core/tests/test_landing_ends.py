@@ -178,13 +178,29 @@ def test_a_merge_asked_for_and_nothing_readable_names_it(one, gh):  # noqa: F811
     assert not any(lie in landing.error for lie in LIES)
 
 
-def test_merged_by_hand_while_it_was_queued_ends_merged(one, gh, project):  # noqa: F811
+def test_merged_by_hand_while_it_was_queued_is_not_this_landings_done(one, gh, project):  # noqa: F811
     landing = queue_landing(one, by="s")
     _now(gh, web="MERGED", root="MERGED")
+    (gh / "merged-by-o_web-9").write_text("ada")
+    (gh / "merged-by-o_app-11").write_text("ada")
     read_next(project, "DEM-1")
     run_landing(landing.pk)
     landing.refresh_from_db()
-    assert (landing.status, landing.error, landing.merged) == ("done", "", []) and _merge_calls(gh) == []
+    assert (landing.status, landing.merged) == ("failed", []) and _merge_calls(gh) == []
+    assert landing.error == ("this landing merged nothing: the set has merged without it; o/web#9 was merged by ada on aaaaaaaaaaaa, "
+                             "not by this landing; o/app#11 was merged by ada on aaaaaaaaaaaa, not by this landing; no new merge is needed")
+    assert issue_work("DEM-1")["waiting_on"] == ""
+    with pytest.raises(LandingRefused, match="already merged: repos.sh next reads merged"):
+        queue_landing(one, by="s")
+
+
+def test_a_done_landing_from_before_that_merged_nothing_is_never_told_as_the_one_that_merged(one, gh, project):  # noqa: F811
+    """Rows from before JSW-179: ``done`` meant that the set had merged, by whomever."""
+    (gh / "next-DEM-1.txt").write_text("error=can't be read\n")
+    landing = queue_landing(one, by="s")
+    Landing.objects.filter(pk=landing.pk).update(status="done", finished=timezone.now(), merged=[])
+    with pytest.raises(LandingRefused, match=f"already merged, as landing {landing.pk} found it"):
+        queue_landing(one, by="s")
 
 
 @pytest.mark.parametrize("fails", ["refused", "unknown"])
@@ -250,6 +266,21 @@ def test_a_landing_lost_in_its_merge_after_every_pr_merged_is_merged(one, gh, mo
         queue_landing(one, by="s")
 
 
+def test_a_killed_call_and_a_merge_by_hand_beside_it(one, gh, monkeypatch):  # noqa: F811
+    """The call never said what it merged: the time alone doesn't tell, GitHub's name for who merged does."""
+    (gh / "merged-by-o_web-9").write_text("ada")
+    landing = _lost_in_its_merge(one, monkeypatch, lambda: _now(gh, web="MERGED"))
+    assert landing.merged == [] and landing.error.endswith("; o/web#9 was merged by ada on aaaaaaaaaaaa, not by this landing")
+
+
+def test_a_killed_call_and_a_merge_github_names_nobody_for(one, gh, monkeypatch):  # noqa: F811
+    (gh / "merged-by-o_web-9").write_text("")
+    (gh / "merged-by-o_app-11").write_text("")
+    landing = _lost_in_its_merge(one, monkeypatch, lambda: _now(gh, web="MERGED", root="MERGED"))
+    assert (landing.status, landing.merged) == ("failed", [])
+    assert landing.error.endswith("; the set has merged, and whether this landing merged o/web#9, o/app#11 isn't known; no new merge is needed")
+
+
 def test_a_landing_lost_in_its_merge_names_what_merged(one, gh, monkeypatch):  # noqa: F811
     landing = _lost_in_its_merge(one, monkeypatch, lambda: _now(gh, web="MERGED"))
     assert landing.status == "failed" and liveness.was_lost(landing) and landing.merged == ["o/web#9"]
@@ -303,7 +334,7 @@ def test_a_pr_merged_by_hand_earlier_is_not_the_landings(one, gh, monkeypatch): 
     _killed(monkeypatch, "")
     landing = _land(one)
     assert (landing.status, landing.merged, landing.tips) == ("failed", [], [])
-    assert landing.error == "not merged: repos.sh merge timed out after 15 min (o/web#9 had merged before it)"
+    assert landing.error == "not merged: repos.sh merge timed out after 15 min (o/web#9 had merged before it by bot)"
     # and with the root's merged by the call itself, only that one is the landing's
     real = landings.land
 

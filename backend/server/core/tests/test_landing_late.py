@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 import pytest
 from django.utils import timezone
 
-from core import grants, liveness
+from core import grants, liveness, merge_policy
 from core import landing as landings
 from core.landing import LandingRefused, parse_merge, queue_landing, run_landing
 from core.models import Event, Landing
@@ -43,6 +43,7 @@ SLOW, ASKED = _printed("merge-unread"), _printed("merge-unanswered")
 PARTLY, LANDER = _printed("merge-partly-unknown"), _printed("merge-landed-unanswered")
 WAITED = "the merge of o/web#9 asked for, no answer from GitHub: it may still go through"
 BY_HAND = f"o/web#9 was merged by ada on {'f' * 12}, not by this landing, which had asked for {HEAD}"
+WITHOUT = "this landing merged nothing: the set has merged without it"
 
 
 def _merged_by_hand(gh, *, head="f" * 40, by="ada", at=None):  # noqa: F811
@@ -327,7 +328,8 @@ def test_a_merge_by_hand_while_the_calls_got_no_answer_is_not_the_landings(one, 
     _answers(gh, "DEM-1", *[(4, SLOW)] * 6)
     landing = _land(one)
     assert landing.merged == [] and landing.error == (
-        f"not merged: {SILENCE}; this landing merged nothing; o/web#9 has merged, not by this landing; still open: o/app#11")
+        f"not merged: {SILENCE}; this landing merged nothing; o/web#9 was merged by ada on {HEAD}, not by this landing; still open: "
+        "o/app#11")
 
 
 def test_the_landings_own_merge_is_known_by_either_commit_it_asked_for(one, gh):  # noqa: F811
@@ -346,6 +348,105 @@ def test_the_landings_own_merge_is_known_by_either_commit_it_asked_for(one, gh):
         landings.outcome = real
     landing.refresh_from_db()
     assert landing.merged == ["o/web#9"] and landing.error.startswith("partly merged: o/web#9 merged; still open: o/app#11.")
+
+
+def test_a_merge_by_hand_on_the_very_commit_asked_for_is_told_by_githubs_name(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, ASKED))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _merged_by_hand(gh, head="a" * 40)
+    clock.sleep = later
+    landing = _land(one)
+    assert (landing.status, landing.merged) == ("done", ["o/app#11"]), landing.error
+    assert [s["detail"] for s in landing.steps if s["step"] == "merge" and "o/web#9" in s["detail"]] == [
+        f"o/web#9 was merged by ada on {HEAD}, not by this landing, which had asked for that commit too"]
+
+
+def test_a_merge_by_hand_just_before_the_merge_call_is_told_as_whose_it_is(one, gh):  # noqa: F811
+    """``gh pr merge`` ends well on it: the plugin asks GitHub's record, and says ``other=`` (contracts/repos-merge.txt)."""
+    _now(gh, web="MERGED")
+    _answers(gh, "DEM-1", (0, _printed("merge-other")))
+    landing = _land(one)
+    assert (landing.status, landing.error, landing.merged) == ("done", "", ["o/app#11"])
+    assert [s["detail"] for s in landing.steps if "o/web#9" in s["detail"]] == [f"o/web#9 was merged by ada on {HEAD}, not by this landing"]
+    assert {t["repo"] for t in landing.tips} == {"."}
+
+
+def test_a_merge_of_an_earlier_call_that_a_later_one_calls_somebody_elses_is_the_landings(one, gh):  # noqa: F811
+    """The first call's merge came late, on the commit it had asked for; the second had asked for the new one, and says so."""
+    (gh / "merged-at-o_web-9").write_text("fail")
+    said = _printed("merge-other").replace(" ada", " bot").replace("state=merged", "error=refused")
+    _answers(gh, "DEM-1", (4, ASKED), (1, said))
+    landing, real = queue_landing(one, by="s"), landings.outcome
+
+    def outcome(row, progress):
+        _merged_by_hand(gh, head="a" * 40, by="bot", at=timezone.now())
+        return real(row, progress)
+    landings.outcome = outcome
+    try:
+        run_landing(landing.pk)
+    finally:
+        landings.outcome = real
+    landing.refresh_from_db()
+    assert sorted(landing.merged) == ["o/app#11", "o/web#9"]
+
+
+def test_a_set_a_person_merged_whole_in_a_pause_is_not_this_landings_done(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, SLOW), (0, "key=DEM-1\nlanded=-\nstate=merged\n"))
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        _now(gh, root="MERGED")
+        _merged_by_hand(gh)
+        (gh / "merged-by-o_app-11").write_text("ada")
+    clock.sleep = later
+    landing = _land(one)
+    assert (landing.status, landing.merged) == ("failed", [])
+    assert landing.error == (f"{WITHOUT}; o/web#9 was merged by ada on {'f' * 12}, not by this landing; o/app#11 was merged by ada on "
+                             f"{HEAD}, not by this landing; no new merge is needed")
+    assert not [s for s in landing.steps if s["step"] == "merged"]
+    with pytest.raises(LandingRefused, match="already merged: repos.sh next reads merged"):
+        queue_landing(one, by="s")
+
+
+def test_once_the_head_has_moved_the_merge_asked_for_may_not_go_through_any_more(one, gh, clock):  # noqa: F811
+    """It is pinned to the commit it asked for: no step after it and no ending says that it may."""
+    _answers(gh, "DEM-1", (4, ASKED), *[(4, SLOW)] * 9)
+    sleep = clock.sleep
+
+    def later(seconds):
+        sleep(seconds)
+        (gh / "merged-head-o_web-9").write_text("c" * 40)
+        (gh / "head-o_web-9").write_text("c" * 12)
+    clock.sleep = later
+    landing = _land(one)
+    assert landing.error == f"not merged: {SILENCE}; this landing merged nothing; still open: o/web#9, o/app#11"
+    again = [s["detail"] for s in landing.steps if s["step"] == "again"]
+    assert "may still go through" in again[0] and not any("may still go through" in said for said in again[1:])
+    assert [s["detail"] for s in landing.steps if s["step"] == "merge" and s["ok"]] == [
+        f"o/web#9: the merge asked for on {HEAD} didn't go through, and can't any more: its head is {'c' * 12} now"]
+
+
+def test_the_head_moved_shows_only_at_the_end(one, gh):  # noqa: F811
+    (gh / "merged-at-o_web-9").write_text("fail")
+    (gh / "head-o_web-9").write_text("c" * 12)
+    _answers(gh, "DEM-1", *[(4, ASKED)] * 6)
+    assert _land(one).error == ("not merged: o/web#9: no answer from GitHub in 30 s (o/web), and GitHub doesn't show it as merged (asked 6 "
+                                "times); this landing merged nothing; still open: o/web#9, o/app#11")
+
+
+def test_a_landers_commit_named_again_is_the_last_one(one, gh):  # noqa: F811
+    """The second one's push got no answer, and the next call finds the first on the branch."""
+    _now(gh, web="MERGED")
+    first, second = "1" * 12, "2" * 12
+    named = SLOW.replace("error=", f"landed={first}\nerror=")
+    _answers(gh, "DEM-1", (4, named), (4, SLOW.replace("error=", f"unanswered=land o/app {second}\nerror=")), (4, named), *[(4, SLOW)] * 9)
+    again = [s["detail"].rsplit(". So far: ", 1)[1] for s in _land(one).steps if s["step"] == "again"]
+    assert again[:3] == [f"the lander's commit {first} pushed", f"the lander's commit {second} pushed, no answer from GitHub",
+                         f"the lander's commit {first} pushed"]
 
 
 # --- a merge by policy ----------------------------------------------------------------------------------------------
@@ -469,12 +570,132 @@ def test_a_merge_by_hand_on_another_commit_gets_no_record_of_an_approval(by_poli
     clock.sleep = later
     run_landing(by_policy.pk)
     by_policy.refresh_from_db()
-    assert (by_policy.status, by_policy.merged) == ("done", []), by_policy.error  # the set has merged: by hand
+    assert (by_policy.status, by_policy.merged) == ("failed", []) and WITHOUT in by_policy.error  # the set has merged: by hand
     assert _comments(gh) == []
     assert any(s["detail"].startswith(f"o/app#11 was merged by ada on {'f' * 12}, not by this landing") for s in by_policy.steps)
 
 
+def test_the_record_names_the_approved_commit_of_its_own_pull_request_alone(by_policy, gh):  # noqa: F811
+    """The member was merged by hand, on a commit nobody approved: "APPROVED at" its approved one isn't said on the other's."""
+    policy = {**by_policy.policy, "prs": [*by_policy.policy["prs"], {"slug": "o/web", "number": 9, "base": "development", "head": "e" * 12}],
+              "heads": ["a" * 7, "e" * 7]}
+    policy["summary"] = merge_policy.summary(policy)
+    assert "e" * 7 in policy["summary"]
+    Landing.objects.filter(pk=by_policy.pk).update(policy=policy)
+    _answers(gh, "DEM-1", (0, _printed("merge-other")))
+    run_landing(by_policy.pk)
+    by_policy.refresh_from_db()
+    assert (by_policy.status, by_policy.merged) == ("done", ["o/app#11"]), by_policy.error
+    [record] = _comments(gh)
+    assert record.startswith("pr comment 11 -R o/app ") and f"APPROVED at `{'a' * 7}`" in record and "e" * 7 not in record
+
+
 # --- two landings, a restart ------------------------------------------------------------------------------------------
+
+
+class Killed(BaseException):
+    """The app restarts: the worker is gone at once, and writes nothing more."""
+
+
+def _killed_in_pause(one, gh, clock, calls: int = 1, meanwhile=lambda: None) -> Landing:  # noqa: F811
+    """A landing run for real until the wait after its ``calls``-th merge call, where its worker is killed: the row as the app
+    leaves it. ``meanwhile``: what happens in the waits before."""
+    landing, sleep = queue_landing(one, by="s"), clock.sleep
+
+    def killed(seconds):
+        if len(_merge_calls(gh)) == calls:
+            raise Killed
+        sleep(seconds)
+        meanwhile()
+    clock.sleep = killed
+    with pytest.raises(Killed):
+        run_landing(landing.pk)
+    clock.sleep = sleep
+    return landing
+
+
+def _found_lost(landing) -> Landing:
+    Landing.objects.filter(pk=landing.pk).update(heartbeat_at=timezone.now() - liveness.RUNNING_LOST_AFTER * 2)
+    assert list(liveness.expire(Landing.objects.filter(pk=landing.pk))) == [landing.pk]
+    landing.refresh_from_db()
+    return landing
+
+
+LOST = "lost: no heartbeat for 45 s (its Dagster run died?)"
+
+
+@pytest.mark.parametrize("head", ["f" * 40, "a" * 40])
+def test_killed_in_a_pause_with_nothing_asked_for_a_merge_by_hand_is_theirs(one, gh, clock, head):  # noqa: F811
+    """No call was running: the last one had ended and had said that it merged nothing. On the approved commit too."""
+    _answers(gh, "DEM-1", (4, SLOW))
+    landing = _killed_in_pause(one, gh, clock)
+    _merged_by_hand(gh, head=head)
+    _found_lost(landing)
+    assert (landing.status, landing.merged) == ("failed", [])
+    assert landing.error == (f"{LOST}; this landing merged nothing; o/web#9 was merged by ada on {head[:12]}, not by this landing; "
+                             "still open: o/app#11")
+
+
+def test_killed_in_a_pause_and_a_person_merged_the_set_whole(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, SLOW))
+    landing = _killed_in_pause(one, gh, clock)
+    _now(gh, root="MERGED")
+    _merged_by_hand(gh)
+    (gh / "merged-by-o_app-11").write_text("ada")
+    _found_lost(landing)
+    assert (landing.status, landing.merged) == ("failed", []) and liveness.was_lost(landing)
+    assert landing.error == (f"{LOST}; {WITHOUT}; o/web#9 was merged by ada on {'f' * 12}, not by this landing; o/app#11 was merged by "
+                             f"ada on {HEAD}, not by this landing; no new merge is needed")
+
+
+def test_killed_in_a_pause_after_its_own_merge_and_a_person_merged_the_rest(one, gh, clock):  # noqa: F811
+    _now(gh, web="MERGED")
+    _answers(gh, "DEM-1", (4, PARTLY))
+    landing = _killed_in_pause(one, gh, clock)
+    _now(gh, root="MERGED")
+    (gh / "merged-by-o_app-11").write_text("ada")
+    _found_lost(landing)
+    assert (landing.status, landing.error, landing.merged) == ("done", "", ["o/web#9"])
+    assert [s["detail"] for s in landing.steps if "o/app#11" in s["detail"]] == [f"o/app#11 was merged by ada on {HEAD}, not by this landing"]
+
+
+def test_killed_while_it_waits_for_a_check_a_merge_by_hand_is_theirs(one, gh, clock, settings):  # noqa: F811
+    """The second and the third call write no step of their own: the row knows all the same that they have ended."""
+    settings.JSW_LANDING_CI_WAIT_S, settings.JSW_LANDING_CI_POLL_S = 3600, 10
+    _answers(gh, "DEM-1", *[(1, "key=DEM-1\nci=pending o/web#9 0123456789ab\nerror=never read\n")] * 9)
+    landing = _killed_in_pause(one, gh, clock, 3)
+    _merged_by_hand(gh, by="bot")  # by this very account, by a merge of its own in a terminal
+    _found_lost(landing)
+    assert landing.merged == [] and f"o/web#9 was merged by bot on {'f' * 12}, not by this landing" in landing.error
+
+
+def test_killed_in_a_pause_its_step_names_no_next_try(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, SLOW))
+    landing = _killed_in_pause(one, gh, clock)
+    landing.refresh_from_db()
+    assert "next_at" in landing.steps[-1]
+    [step] = [s for s in _found_lost(landing).steps if s["step"] == "again"]
+    assert "next_at" not in step and step["detail"].startswith("it ended before it asked again (after 15 s, try 2 of 6): fetch failed: ")
+
+
+def test_killed_after_two_commits_were_asked_for_either_is_the_landings(one, gh, clock):  # noqa: F811
+    """The step keeps each of them: the head moved between two calls, was approved again, and the second merge went through."""
+    (gh / "merged-at-o_web-9").write_text("fail")
+    _answers(gh, "DEM-1", (4, ASKED), (4, ASKED.replace(HEAD, "c" * 12)))
+    landing = _killed_in_pause(one, gh, clock, 2)
+    _merged_by_hand(gh, head="c" * 40, by="bot", at=timezone.now())
+    _found_lost(landing)
+    assert landing.merged == ["o/web#9"] and landing.error == f"{LOST}; partly merged: o/web#9 merged; still open: o/app#11"
+
+
+def test_killed_after_a_late_merge_was_told_it_is_not_asked_about_again(one, gh, clock):  # noqa: F811
+    _answers(gh, "DEM-1", (4, ASKED), (4, SLOW))
+    landing = _killed_in_pause(one, gh, clock, 2, lambda: _now(gh, web="MERGED"))
+    landing.refresh_from_db()
+    assert landing.merged == ["o/web#9"]
+    (gh / "merged-at-o_web-9").write_text("fail")
+    _found_lost(landing)
+    assert landing.merged == ["o/web#9"] and landing.error == f"{LOST}; partly merged: o/web#9 merged; still open: o/app#11"
 
 
 def test_a_second_merge_while_the_first_pauses_is_refused_naming_it(one, gh, clock):  # noqa: F811
@@ -552,7 +773,7 @@ def test_the_app_restarts_during_a_pause_and_a_person_merged_another_commit(one,
     _merged_by_hand(gh, at=timezone.now() - timedelta(minutes=1))
     landing = _lost_in_its_merge(one, monkeypatch, steps=[{"step": "again", "ok": True, "detail": "asking again in 15 s",
                                                            "at": "", "unanswered": asked}])
-    assert landing.merged == [] and landing.error.startswith("lost: ") and landing.error.endswith(f"; {BY_HAND}")
+    assert landing.merged == [] and landing.error == f"{LOST}; {BY_HAND}"
 
 
 def test_the_landings_name_has_its_app_and_its_computer(one, monkeypatch):  # noqa: F811

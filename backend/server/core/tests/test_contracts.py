@@ -156,7 +156,7 @@ GH_MERGE = {"merge-refused": "refused", "merge-landing": "merged"}
 # repos.sh merge through the app's landing (JSW-92): each case's exit
 MERGE = {"merge-landing": 0, "merge-ci-pending": 1, "merge-ci-untold": 1, "merge-landed-ci-pending": 1, "merge-held": 1,
          "merge-after-failed": 0, "merge-partly-unknown": 4, "merge-unanswered": 4, "merge-landed-unanswered": 4,
-         "merge-unread": 4}
+         "merge-unread": 4, "merge-other": 0}
 # The app's confirmed entry (JSW-92, contracts/user-entry.txt): each case's exit and, when it ran, the line it shows.
 ENTRY = {"dismiss": (0, "dismissed"), "confirm-fixes": (0, "fixes"), "override": (0, "recorded"),
          "release-hold": (0, "hold"), "relink": (0, "link"), "merge-unknown": (1, None), "merge-other-key": (1, None),
@@ -685,7 +685,10 @@ def _gh_from(*named: str):
         "pr-view": ("pr", "view", "7", "-R", "acme/app", "--json",
                     "files,additions,deletions,changedFiles,mergeable,mergeStateStatus,headRefOid"),
         "base-tip": ("api", "repos/acme/app/branches/development", "--jq", ".commit.sha"),
-        "pr-merged": ("api", "repos/acme/app/pulls/7", "--jq", "[.merged_at, .head.sha, .merged_by.login] | @tsv"),
+        "pr-merged": ("api", "graphql", "-f", 'query=query { viewer { login } repository(owner: "acme", name: "app"'
+                      ') { pullRequest(number: 7) { mergedAt headRefOid mergedBy { login } } } }', "--jq",
+                      "[.data.repository.pullRequest.mergedAt, .data.repository.pullRequest.headRefOid,"
+                      " .data.repository.pullRequest.mergedBy.login, .data.viewer.login] | @tsv"),
         "review-status": ("api", "graphql", "-f", f"query={records.status_query('acme/app', SHA)}"),
     }
     answers = {calls[n]: found[n] for n in named if n in calls}
@@ -798,18 +801,21 @@ def test_gh_base_tip(monkeypatch):
 
 
 def test_gh_pr_merged(monkeypatch):
-    """When a PR merged (JSW-163), on which commit and by whom (JSW-179): all as GitHub has it, or why it isn't known,
-    never a guess (no time: it hasn't merged)."""
+    """When a PR merged (JSW-163), on which commit and by whom, beside this app's own account (JSW-179): all as GitHub has it, or
+    why it isn't known, never a guess (no time: it hasn't merged)."""
     monkeypatch.setattr(landing, "gh", _gh_from("pr-merged"))
     merge, why = landing.merged_pr(None, "acme/app", 7)
-    assert (merge["at"].isoformat(), merge["head"], merge["by"], why) == ("2026-12-24T16:02:11+00:00", SHA, "sdlctools-bot", "")
+    assert (merge["at"].isoformat(), merge["head"], merge["by"], merge["me"], why) == (
+        "2026-12-24T16:02:11+00:00", SHA, "ada", "sdlctools-bot", "")
     monkeypatch.setattr(landing, "gh", _gh_from())
     merge, why = landing.merged_pr(None, "acme/app", 7)
     assert merge is None and "Not Found" in why
-    for answer, why in ((f"\t{SHA}\t\n", "it hasn't merged"), ("null\n", "null"), ("2026-12-24T16:02:11Z\t\t\n", "2026-12-24T16:02:11Z")):
+    for answer, why in (("null\n", "null"), ("2026-12-24T16:02:11Z\t\t\t\n", "2026-12-24T16:02:11Z")):
         monkeypatch.setattr(landing, "gh", lambda *a, answer=answer, **k: (0, answer, ""))
         assert landing.merged_pr(None, "acme/app", 7) == (None, why)
-    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, f"2026-12-24T16:02:11Z\t{SHA}\t\n", ""))
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, f"\t{SHA}\t\tbot\n", ""))
+    assert landing.merged_pr(None, "acme/app", 7) == ({"at": None, "head": SHA, "by": "", "me": "bot"}, "")  # it hasn't merged
+    monkeypatch.setattr(landing, "gh", lambda *a, **k: (0, f"2026-12-24T16:02:11Z\t{SHA}\t\tbot\n", ""))
     assert landing.merged_pr(None, "acme/app", 7)[0]["by"] == ""  # GitHub names nobody: said as unknown, still merged
 
 
@@ -852,6 +858,11 @@ def test_repos_merge(name):
     if name == "merge-unread":  # JSW-179: it speaks of its own call alone, and names nothing merged or asked for
         assert (found["merged"], found["unanswered"]) == ([], []) and not found.get("landed")
         assert found["error"].endswith(": this call merged nothing, run it again") and "nothing done" not in found["error"]
+        return
+    if name == "merge-other":  # JSW-179: asked for, and merged by somebody else: whose, on which commit; never among merged
+        assert found["others"] == [{"repo": "app", "slug": "acme/app", "number": 11, "commit": "0123456789ab", "by": "ada"}]
+        assert [row["slug"] for row in found["merged"]] == ["acme/parent"] and found["state"] == "merged"
+        assert landing.parse_merge("other=. acme/parent#4 0123456789ab -\n")["others"][0]["by"] == ""  # GitHub names nobody
         return
     if name == "merge-landed-unanswered":  # JSW-179: the lander's push unanswered, then a read: what may be there is named
         assert [row["slug"] for row in found["merged"]] == ["acme/app"] and not found.get("landed") and found["error"]
